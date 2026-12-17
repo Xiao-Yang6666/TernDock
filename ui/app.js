@@ -1008,8 +1008,12 @@ async function checkLatestUpdate() {
   result.textContent = '检查中…';
   try {
     const repo = $('#update-repo').value.trim();
+    const encodedRepo = repo
+      .split('/')
+      .map((part) => encodeURIComponent(part))
+      .join('/');
     const response = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(repo)}/releases/latest`,
+      `https://api.github.com/repos/${encodedRepo}/releases/latest`,
       { headers: { Accept: 'application/vnd.github+json' } },
     );
     if (!response.ok) throw Error('GitHub 暂时不可用');
