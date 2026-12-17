@@ -30,6 +30,16 @@
 - 更新检查读取配置中的 GitHub Releases 仓库，点击后打开发布页。安装包由 `.github/workflows/release.yml` 在 Windows、macOS 和 Linux 三个平台构建。签名更新和后台静默安装需要后续配置发布密钥，目前不会自动替换正在运行的程序。
 - 收件箱、Webhook 与分拣留给后续插件。当前插件系统只包含 manifest 扫描、能力声明和启用状态，不依赖 TernTTY。
 
+## Agent 任务工具（MCP）
+
+TernDock 内置一个轻量 MCP stdio 服务，让 Agent 可以读取和更新任务状态，并把需要用户确认的问题放入右侧「待确认问题」。服务不启动 Tauri 窗口，直接复用同一个 SQLite 工作区。
+
+```powershell
+TernDock.exe --mcp "$env:APPDATA\app.terndock.desktop\workspace.sqlite"
+```
+
+提供三个工具 `terndock_list_tasks`、`terndock_update_task` 和 `terndock_ask_question`。Agent 通过 MCP 更新状态后，看板和右侧问题区会在重新进入工作区时读取最新数据。回答问题后，答案会写回数据库，后续插件可以把它注入下一轮提示词。
+
 ## 开发
 
 Rust 2024、Tauri 2、SQLite、原生 JS 和 CSS。安装 Node 20+、稳定版 Rust 与 Tauri 桌面构建依赖。Windows 可用 PowerShell 运行下列命令，首次运行会在缺少依赖时执行 npm ci。
