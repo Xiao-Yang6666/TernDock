@@ -20,9 +20,29 @@ pub type SharedProcess = Arc<AsyncMutex<Process>>;
 static EXECUTABLES: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
 static OVERRIDES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
+fn executable_names(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "codex" => &["codex", "codex.exe", "codex.cmd", "codex.ps1"],
+        "claude" => &["claude", "claude.exe", "claude.cmd", "claude.ps1"],
+        // Antigravity has been distributed under both names. Keep the short
+        // name for backwards compatibility with existing TernDock installs.
+        "agy" => &[
+            "agy",
+            "agy.exe",
+            "agy.cmd",
+            "agy.ps1",
+            "antigravity",
+            "antigravity.exe",
+            "antigravity.cmd",
+            "antigravity.ps1",
+        ],
+        _ => &[],
+    }
+}
+
 fn find_executable(provider: &str) -> Option<PathBuf> {
     if !PROVIDERS.contains(&provider) {
-        return None;
+        // A stale explicit path should not hide a valid executable on PATH.
     }
     if let Some(path) = OVERRIDES
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -30,34 +50,39 @@ fn find_executable(provider: &str) -> Option<PathBuf> {
         .ok()
         .and_then(|map| map.get(provider).cloned())
     {
-        return path.is_file().then_some(path);
+        let path = PathBuf::from(path.to_string_lossy().trim().trim_matches('"'));
+        if path.is_file() {
+            return Some(path);
+        }
+        if path.is_dir() {
+            for name in executable_names(provider) {
+                let candidate = path.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        // A stale explicit path should not hide a valid executable on PATH.
     }
     let paths = env::var_os("PATH")?;
     for dir in env::split_paths(&paths).filter(|p| p.is_absolute()) {
-        let mut file = dir.join(provider);
-        if cfg!(windows) {
-            file.set_extension("exe");
-            if !file.is_file() {
-                let cmd = dir.join(format!("{provider}.cmd"));
-                if cmd.is_file() {
-                    file = cmd;
-                }
+        for name in executable_names(provider) {
+            let file = dir.join(name);
+            if file.is_file() {
+                return Some(file);
             }
-            if !file.is_file() {
-                let ps1 = dir.join(format!("{provider}.ps1"));
-                if ps1.is_file() {
-                    file = ps1;
-                }
-            }
-            if provider == "claude" && !file.is_file() {
-                file = dir.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
-            }
-        }
-        if file.is_file() {
-            return Some(file);
         }
     }
     None
+}
+
+pub fn status(provider: &str) -> Value {
+    let path = executable(provider);
+    json!({
+        "id": provider,
+        "found": path.is_some(),
+        "path": path.map(|p| p.to_string_lossy().to_string()),
+    })
 }
 
 pub fn set_executable_overrides(values: impl IntoIterator<Item = (String, String)>) {

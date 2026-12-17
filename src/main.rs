@@ -2,6 +2,7 @@
 mod provider;
 mod settings;
 mod workspace;
+mod mcp;
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -123,7 +124,8 @@ impl Dock {
     }
     fn init_with_settings(db: Connection, settings_path: Option<PathBuf>) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY,title TEXT,dir TEXT,agent TEXT,status TEXT,updated INTEGER,data TEXT);
-        CREATE INDEX IF NOT EXISTS recent ON chats(updated DESC);").map_err(err)?;
+        CREATE INDEX IF NOT EXISTS recent ON chats(updated DESC);
+        CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL, updated INTEGER NOT NULL);").map_err(err)?;
         let dock = Self {
             db,
             stops: HashMap::new(),
@@ -263,7 +265,31 @@ fn overview(state: State<Store>) -> Result<Value> {
         })
         .filter(|p| provider::executable(p).is_some())
         .collect();
-    Ok(json!({"chats":rows,"agents":agents}))
+    let agent_status: Vec<_> = provider::PROVIDERS
+        .into_iter()
+        .map(provider::status)
+        .collect();
+    Ok(json!({"chats":rows,"agents":agents,"agent_status":agent_status}))
+}
+
+#[tauri::command]
+fn agent_status(state: State<Store>) -> Result<Vec<Value>> {
+    let dock = state.lock().map_err(err)?;
+    Ok(provider::PROVIDERS
+        .into_iter()
+        .map(|name| {
+            let mut value = provider::status(name);
+            let enabled = dock
+                .settings
+                .providers
+                .get(name)
+                .is_none_or(|config| config.enabled);
+            if let Value::Object(ref mut object) = value {
+                object.insert("enabled".into(), Value::Bool(enabled));
+            }
+            value
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -448,6 +474,39 @@ fn stop(state: State<Store>, id: String) -> Result<()> {
     }
     Ok(())
 }
+
+#[tauri::command]
+fn questions(state: State<Store>, chat_id: Option<String>) -> Result<Vec<Value>> {
+    let dock = state.lock().map_err(err)?;
+    let mut stmt = dock
+        .db
+        .prepare("SELECT id,chat_id,question,answer,status,created,updated FROM questions WHERE (?1 IS NULL OR chat_id=?1) ORDER BY updated DESC")
+        .map_err(err)?;
+    stmt.query_map([chat_id], |row| {
+        Ok(json!({"id":row.get::<_,String>(0)?,"chat_id":row.get::<_,String>(1)?,"question":row.get::<_,String>(2)?,"answer":row.get::<_,String>(3)?,"status":row.get::<_,String>(4)?,"created":row.get::<_,u64>(5)?,"updated":row.get::<_,u64>(6)?}))
+    })
+    .map_err(err)?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(err)
+}
+
+#[tauri::command]
+fn create_question(state: State<Store>, chat_id: String, question: String) -> Result<Value> {
+    if question.trim().is_empty() { return Err("问题不能为空".into()); }
+    let dock = state.lock().map_err(err)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let time = now();
+    dock.db.execute("INSERT INTO questions(id,chat_id,question,created,updated) VALUES(?,?,?,?,?)", params![id, chat_id, question.trim(), time, time]).map_err(err)?;
+    Ok(json!({"id":id,"status":"open"}))
+}
+
+#[tauri::command]
+fn answer_question(state: State<Store>, id: String, answer: String) -> Result<()> {
+    let dock = state.lock().map_err(err)?;
+    let changed = dock.db.execute("UPDATE questions SET answer=?,status='answered',updated=? WHERE id=?", params![answer.trim(), now(), id]).map_err(err)?;
+    if changed == 0 { return Err("找不到这个问题".into()); }
+    Ok(())
+}
 #[tauri::command]
 async fn send(
     state: State<'_, Store>,
@@ -579,6 +638,18 @@ async fn send(
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--mcp") {
+        let Some(path) = args.get(2) else {
+            eprintln!("用法：TernDock --mcp <workspace.sqlite>");
+            std::process::exit(2);
+        };
+        if let Err(message) = mcp::run_stdio(std::path::Path::new(path)) {
+            eprintln!("MCP 启动失败：{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -600,6 +671,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             overview,
+            agent_status,
             models,
             refresh_agents,
             settings_get,
@@ -610,6 +682,9 @@ fn main() {
             change,
             send,
             stop,
+            questions,
+            create_question,
+            answer_question,
             files,
             read_file,
             git_status,

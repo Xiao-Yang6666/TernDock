@@ -93,6 +93,7 @@ const flight = Array.from(
 ).join('');
 let chats = [],
   agents = [],
+  agentStatus = [],
   tabs = [],
   route = 'home',
   chat = null,
@@ -148,6 +149,7 @@ let fileVersion = 0,
 let leftWidth = Number(localStorage.getItem('left-width')) || 238,
   rightWidth = Number(localStorage.getItem('right-width')) || 248;
 let lastSide = 'left';
+let boardReturn = 'home';
 function layout() {
   const width = window.innerWidth;
   const hideRight = rightHidden || (!leftHidden && width < 950 && lastSide === 'left');
@@ -234,7 +236,7 @@ function chrome() {
   $('#search input').value = query;
   tree();
   $('#bar').innerHTML =
-    `<button class="tab ${route === 'home' ? 'on' : ''}" data-action="home">${icon(House, 15)}工作台</button>${route === 'board' ? '<button class="tab on" data-action="board">' + icon(Columns3, 15) + '任务看板</button>' : ''}<div id="tabs">${tabs
+    `<button class="tab ${route === 'home' ? 'on' : ''}" data-action="home">${icon(House, 15)}工作台</button><button class="tab ${route === 'board' ? 'on' : ''}" data-action="board">${icon(Columns3, 15)}任务看板</button><div id="tabs">${tabs
       .map((id) => chats.find((c) => c.id === id))
       .filter(Boolean)
       .map(
@@ -259,6 +261,7 @@ function inspector() {
   const links = chats.filter((t) => ['running', 'waiting'].includes(t.status)).slice(0, 10);
   let html = `<div class="side-title">${c ? '项目资源' : '工作区概览'}<div class="grow"></div>${c ? button('reload-files', RefreshCw, '刷新 Git 和文件') : ''}${button('right', X, '收起详情')}</div>`;
   if (c) {
+    html += section('questions', '待确认问题', '<div id="questions"><div class="tree-hint">读取中…</div></div>');
     html += section('git', 'Git 管理', `<div id="git"><div class="tree-hint">读取中…</div></div>`);
     html += section(
       'files',
@@ -318,6 +321,20 @@ function inspector() {
         loadFolder($('#files'), '', 0, version, c);
     };
   panel.scrollTop = scroll;
+  loadQuestions(c?.id || null, version);
+}
+async function loadQuestions(chatId, version) {
+  const target = $('#questions');
+  if (!target) return;
+  try {
+    const rows = await invoke('questions', { chatId });
+    if (version !== fileVersion || !target.isConnected) return;
+    target.innerHTML = rows.length
+      ? rows.map((q) => `<article class="question-card ${esc(q.status)}"><div class="question-head"><span class="question-state">${q.status === 'answered' ? '已回答' : '待回答'}</span><small>${age(q.updated)}</small></div><p>${esc(q.question)}</p>${q.status === 'answered' ? `<div class="question-answer">${esc(q.answer)}</div>` : `<form class="question-form" data-question="${esc(q.id)}"><input required placeholder="输入回答…"><button class="btn primary">回答</button></form>`}</article>`).join('')
+      : '<div class="tree-hint">暂无待确认问题</div>';
+  } catch {
+    target.innerHTML = '<div class="tree-hint">问题收件区暂不可用</div>';
+  }
 }
 async function loadGit(c, version) {
   const target = $('#git');
@@ -384,6 +401,51 @@ function markPreview(button, path, mode) {
   button.dataset.previewPath = path;
   button.dataset.previewMode = mode;
   button.classList.toggle('viewing', preview?.path === path && preview?.mode === mode);
+}
+const languageByExtension = {
+  rs: 'rust', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript',
+  jsx: 'javascript', tsx: 'typescript', json: 'json', jsonc: 'json', py: 'python',
+  rb: 'ruby', go: 'go', java: 'java', kt: 'kotlin', c: 'c', h: 'c', cpp: 'cpp',
+  hpp: 'cpp', cs: 'csharp', swift: 'swift', css: 'css', scss: 'css', html: 'html',
+  xml: 'html', vue: 'vue', svelte: 'svelte', sh: 'shell', bash: 'shell', ps1: 'powershell',
+  yaml: 'yaml', yml: 'yaml', toml: 'toml', sql: 'sql', md: 'markdown', markdown: 'markdown',
+};
+const keywordSets = {
+  rust: 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while',
+  javascript: 'as async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while with yield',
+  typescript: 'as async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof interface let namespace never new null of private protected public readonly return static super switch this throw true try type typeof undefined var void while with yield',
+  python: 'and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield',
+  go: 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil',
+  java: 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null',
+  kotlin: 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg',
+  c: 'auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while true false NULL',
+  cpp: 'alignas alignof auto bool break case catch char class const constexpr continue default delete do double else enum explicit export extern false float for friend if inline int long namespace new nullptr operator private protected public register return short signed sizeof static struct switch template this throw true try typedef typename union unsigned using virtual void volatile while',
+  csharp: 'abstract as base bool break byte case catch char class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while',
+  swift: 'associatedtype break case class continue convenience default defer deinit didSet do else enum extension false fallthrough final for func get guard if import in init inout internal is let nil open operator private protocol public repeat required rethrows return self Self set static struct subscript super switch throw throws true try typealias var where while weak willSet',
+  shell: 'case do done elif else esac fi for function if in select then time until while do done export local readonly set unset true false',
+  sql: 'select from where insert into update delete create alter drop table index join inner left right on as and or not null values group by order having limit offset distinct union all count sum avg min max',
+};
+function previewLanguage(path) {
+  const match = path.toLowerCase().match(/\.([a-z0-9]+)$/);
+  return match ? languageByExtension[match[1]] || 'text' : 'text';
+}
+function highlightLine(line, language) {
+  const keywords = new Set((keywordSets[language] || '').split(/\s+/));
+  const pattern = /(\/\/.*$|\/\*.*?\*\/|#.*$|<!--.*?-->|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
+  let result = '', cursor = 0, match;
+  while ((match = pattern.exec(line))) {
+    result += esc(line.slice(cursor, match.index));
+    const token = match[0];
+    let kind = 'plain';
+    if (/^(\/\/|\/\*|#|<!--)/.test(token)) kind = 'comment';
+    else if (/^["'`]/.test(token)) kind = 'string';
+    else if (/^\d/.test(token)) kind = 'number';
+    else if (keywords.has(token)) kind = 'keyword';
+    else if (language === 'json' && /^\s*:/.test(line.slice(match.index + token.length))) kind = 'property';
+    result += kind === 'plain' ? esc(token) : `<span class="tok-${kind}">${esc(token)}</span>`;
+    cursor = match.index + token.length;
+  }
+  return result + esc(line.slice(cursor));
 }
 function highlightPreview() {
   for (const b of document.querySelectorAll('[data-preview-path]')) {
@@ -452,10 +514,11 @@ async function previewFile(c, path, mode = 'file') {
     const notice = clipped
       ? '<div class="tree-hint">文件较大，仅显示前 768 KiB 或 10,000 行。</div>'
       : '';
+    const language = previewLanguage(path);
     function source() {
       reader.innerHTML =
         notice +
-        '<pre class="source">' +
+        `<div class="source-meta"><span>${esc(language)}</span><span>${lines.slice(0, 10000).length.toLocaleString()} 行</span></div><pre class="source">` +
         lines
           .slice(0, 10000)
           .map((line, index) => {
@@ -469,7 +532,8 @@ async function previewFile(c, path, mode = 'file') {
                     : line.startsWith('-')
                       ? 'removed'
                       : '';
-            return `<span data-line="${index + 1}" class="${type}">${esc(line)}</span>`;
+            const body = mode === 'file' ? highlightLine(line, language) : esc(line);
+            return `<span data-line="${index + 1}" class="${type}">${body}</span>`;
           })
           .join('\n') +
         '</pre>';
@@ -730,7 +794,10 @@ function bindProjects() {
   });
 }
 function board() {
-  view.innerHTML = `<section class="board"><div class="row"><h2>任务看板</h2><div class="grow"></div>${selector()}<button class="btn primary" data-action="new">${icon(Plus)}新对话</button></div><div class="columns">${Object.entries(
+  const panel = $('#board-panel');
+  if (!panel) return;
+  panel.hidden = false;
+  panel.innerHTML = `<section class="board"><div class="row"><div><span class="eyebrow">工作区</span><h2>任务看板</h2></div><div class="grow"></div>${selector()}<button class="btn primary" data-action="new">${icon(Plus)}新对话</button>${button('board-close', X, '返回当前工作区')}</div><p class="board-help">拖动任务调整状态，点击卡片回到对话。当前对话会保留在后台，不会丢失草稿。</p><div class="columns">${Object.entries(
     stages,
   )
     .map(([s, n]) => {
@@ -739,9 +806,9 @@ function board() {
     })
     .join('')}</div></section>`;
   bindProjects();
-  for (const el of view.querySelectorAll('[draggable=true]'))
+  for (const el of panel.querySelectorAll('[draggable=true]'))
     el.ondragstart = (e) => e.dataTransfer.setData('text/plain', el.dataset.id);
-  for (const col of view.querySelectorAll('.column:not([data-status=running])')) {
+  for (const col of panel.querySelectorAll('.column:not([data-status=running])')) {
     col.ondragover = (e) => {
       e.preventDefault();
       col.classList.add('over');
@@ -755,6 +822,23 @@ function board() {
         await edit('status', col.dataset.status, id);
     });
   }
+}
+function openBoard() {
+  if (route === 'board') {
+    closeBoard();
+    return;
+  }
+  boardReturn = chat?.id || route || 'home';
+  route = 'board';
+  view.hidden = true;
+  board();
+  chrome();
+}
+function closeBoard() {
+  $('#board-panel').hidden = true;
+  view.hidden = false;
+  const next = boardReturn && boardReturn !== 'board' ? boardReturn : 'home';
+  go(next);
 }
 function newChat(p = lastAgent, initial = '') {
   lastAgent = p;
@@ -879,6 +963,7 @@ async function go(next) {
   if (gen !== generation) return;
   chats = data.chats;
   agents = data.agents;
+  agentStatus = data.agent_status || agentStatus;
   if (data.models) {
     for (const provider of Object.keys(modelLists)) {
       const configured = data.models[provider];
@@ -901,7 +986,9 @@ async function go(next) {
   }
   chrome();
   view.className = chat ? 'chat' : '';
-  if (chat) conversation();
+  view.hidden = route === 'board';
+  $('#board-panel').hidden = route !== 'board';
+  if (chat && route !== 'board') conversation();
   else if (route === 'board') board();
   else home();
 }
@@ -963,10 +1050,14 @@ async function settingsDialog() {
   const data = await invoke('settings_get');
   const cfg = data.settings || {};
   const providers = cfg.providers || {};
+  const statusById = new Map((agentStatus || []).map((item) => [item.id, item]));
   const rows = Object.entries(names)
     .map(([id, name]) => {
       const value = providers[id] || {};
-      return `<section class="settings-provider"><div class="row"><div>${logo(id)}<b>${name}</b></div><label class="switch"><input type="checkbox" data-provider-enabled="${id}" ${value.enabled !== false ? 'checked' : ''}><span></span>启用</label></div><label>可执行文件路径<input data-provider-executable="${id}" value="${esc(value.executable || '')}" placeholder="PATH 中自动查找"></label><label>默认模型<input data-provider-model="${id}" value="${esc(value.default_model || '')}" placeholder="留空使用 CLI 默认模型"></label></section>`;
+      const found = statusById.get(id);
+      const statusText = found?.found ? '已找到' : '未找到';
+      const path = found?.path || 'PATH 中未找到可执行文件';
+      return `<section class="settings-provider ${found?.found ? 'is-found' : 'is-missing'}"><div class="row provider-heading"><div>${logo(id)}<span><b>${name}</b><small class="provider-status"><i></i>${statusText}</small></span></div><label class="switch"><input type="checkbox" data-provider-enabled="${id}" ${value.enabled !== false ? 'checked' : ''}><span></span>启用</label></div><div class="provider-path" title="${esc(path)}">${icon(found?.found ? Check : TriangleAlert, 13)}${esc(path)}</div><label>可执行文件或目录<input data-provider-executable="${id}" value="${esc(value.executable || '')}" placeholder="留空自动查找，也可填 .exe / .cmd / 目录"></label><label>默认模型<input data-provider-model="${id}" value="${esc(value.default_model || '')}" placeholder="留空使用 CLI 默认模型"></label></section>`;
     })
     .join('');
   const plugins =
@@ -979,7 +1070,7 @@ async function settingsDialog() {
     '<div class="tree-hint">插件目录为空。可将包含 plugin.json 的插件文件夹放入应用数据目录的 plugins 文件夹。</div>';
   dialog(
     '设置',
-    `<form id="settings-form"><h3>Agent 配置</h3>${rows}<h3>插件</h3><div id="settings-plugins">${plugins}</div><h3>更新</h3><label class="check-row"><input id="auto-update" type="checkbox" ${cfg.auto_update !== false ? 'checked' : ''}>启动时检查更新</label><label>更新仓库<input id="update-repo" value="${esc(cfg.update_repo || 'Xiao-Yang6666/TernDock')}" placeholder="组织/仓库"></label><label>更新通道<select id="update-channel"><option value="stable" ${cfg.update_channel !== 'beta' ? 'selected' : ''}>稳定版</option><option value="beta" ${cfg.update_channel === 'beta' ? 'selected' : ''}>测试版</option></select></label><div class="settings-actions"><span id="update-result" class="tree-hint"></span><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary">保存设置</button></div></form>`,
+    `<form id="settings-form"><div class="settings-hero"><div class="settings-title">${icon(Settings, 20)}<span><h2>工作区设置</h2><p>管理原生 Agent、插件和更新。修改后点击保存立即生效。</p></span></div><div class="settings-summary"><span><b>${agents.length}</b> / 3 Agent 可用</span><span><b>${(data.plugins || []).length}</b> 个插件</span></div></div><h3>Agent 配置</h3><p class="settings-help">检测只验证可执行文件是否存在，不会启动 CLI，也不会读取账号或额度。</p>${rows}<h3>插件</h3><div id="settings-plugins">${plugins}</div><h3>更新</h3><label class="check-row"><input id="auto-update" type="checkbox" ${cfg.auto_update !== false ? 'checked' : ''}>启动时检查更新</label><label>更新仓库<input id="update-repo" value="${esc(cfg.update_repo || 'Xiao-Yang6666/TernDock')}" placeholder="组织/仓库"></label><label>更新通道<select id="update-channel"><option value="stable" ${cfg.update_channel !== 'beta' ? 'selected' : ''}>稳定版</option><option value="beta" ${cfg.update_channel === 'beta' ? 'selected' : ''}>测试版</option></select></label><div class="settings-actions"><span id="update-result" class="tree-hint"></span><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary">保存设置</button></div></form>`,
   );
   $('#settings-form').onsubmit = guard(async (event) => {
     event.preventDefault();
@@ -1036,9 +1127,14 @@ document.addEventListener(
     const { action, id, agent } = b.dataset;
     switch (action) {
       case 'home':
-      case 'board':
         query = '';
         await go(action);
+        break;
+      case 'board':
+        openBoard();
+        break;
+      case 'board-close':
+        closeBoard();
         break;
       case 'refresh':
         await invoke('refresh_agents');
@@ -1181,6 +1277,17 @@ document.addEventListener(
     }
   }),
 );
+document.addEventListener('submit', (event) => {
+  const form = event.target.closest('.question-form');
+  if (!form) return;
+  event.preventDefault();
+  guard(async () => {
+    const input = form.querySelector('input');
+    await invoke('answer_question', { id: form.dataset.question, answer: input.value });
+    await loadQuestions(chat?.id || null, fileVersion);
+    notify('已回答问题');
+  })();
+});
 document.addEventListener(
   'keydown',
   guard(async (e) => {
@@ -1193,7 +1300,7 @@ document.addEventListener(
     }
     if (e.key.toLowerCase() === 'b') {
       e.preventDefault();
-      if (e.shiftKey) await go('board');
+      if (e.shiftKey) openBoard();
       else toggle(e.altKey ? 'right' : 'left');
     }
     if (e.key.toLowerCase() === 'o') {

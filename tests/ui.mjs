@@ -267,7 +267,11 @@ try {
   await click('.send');
   await page.waitForSelector('.stop');
   await click('[data-action=board]');
+  assert.equal(await page.locator('#view').isVisible(), false);
+  assert.equal(await page.locator('#board-panel').isVisible(), true);
   await click('[data-status=running] .card');
+  assert.equal(await page.locator('#board-panel').isVisible(), false);
+  assert.equal(await page.locator('#view').isVisible(), true);
   await click('.stop');
   await page.waitForSelector('.failure');
   await click('[data-action=done]');
