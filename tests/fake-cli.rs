@@ -1,0 +1,77 @@
+//! Offline desktop smoke test executable. Installed only under target/ by tests.
+use std::{
+    env,
+    io::{BufRead, Read},
+};
+
+fn main() {
+    let name = env::current_exe()
+        .unwrap()
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let expected = match name.as_str() {
+        "codex" => "gpt-6.3-astra",
+        "claude" => "opus",
+        "agy" => "gemini-4-neon-high",
+        _ => panic!(),
+    };
+    assert!(args.windows(2).any(|pair| pair == ["--model", expected]));
+    if name == "codex" {
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        assert!(!input.trim().is_empty());
+        if input.trim() == "wait" {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        assert!(args.contains(&"--json".to_string()));
+        println!(
+            "{}",
+            r#"{"type":"thread.started","thread_id":"codex-test"}"#
+        );
+        let reply = if args.contains(&"codex-test".to_owned()) && input.contains("CLAUDE_OK") {
+            "RESUMED_OK"
+        } else {
+            "CODEX_OK"
+        };
+        for phase in ["commentary", "final_answer"] {
+            println!(
+                r#"{{"type":"item.completed","item":{{"id":"{phase}","type":"agent_message","text":"{reply}"}}}}"#
+            );
+        }
+        println!("{}", r#"{"type":"turn.completed"}"#);
+        return;
+    }
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut turns = 0;
+    while let Some(Ok(input)) = lines.next() {
+        if input.trim().is_empty() {
+            continue;
+        }
+        turns += 1;
+        if input.contains("wait") {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        if name == "claude" {
+            if turns == 1 {
+                assert!(input.contains("CODEX_OK"));
+            }
+            println!(
+                "{}",
+                r#"{"type":"result","result":"CLAUDE_OK","session_id":"claude-test"}"#
+            );
+        } else {
+            if turns == 1 {
+                assert!(input.contains("RESUMED_OK") && input.contains("\"event\":\"user\""));
+            }
+            println!("{}", r#"{"event":"init","conversation_id":"agy-test"}"#);
+            println!(
+                "{}",
+                r#"{"event":"result","result":{"response":"AGY_OK","status":"SUCCESS"}}"#
+            );
+        }
+    }
+}

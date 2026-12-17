@@ -1,0 +1,761 @@
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    path::PathBuf,
+    process::Stdio,
+    sync::{Mutex, OnceLock},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::Mutex as AsyncMutex,
+    sync::oneshot,
+};
+
+pub const PROVIDERS: [&str; 3] = ["codex", "claude", "agy"];
+pub type SharedProcess = Arc<AsyncMutex<Process>>;
+
+static EXECUTABLES: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
+static OVERRIDES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+
+fn find_executable(provider: &str) -> Option<PathBuf> {
+    if !PROVIDERS.contains(&provider) {
+        return None;
+    }
+    if let Some(path) = OVERRIDES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|map| map.get(provider).cloned())
+    {
+        return path.is_file().then_some(path);
+    }
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths).filter(|p| p.is_absolute()) {
+        let mut file = dir.join(provider);
+        if cfg!(windows) {
+            file.set_extension("exe");
+            if !file.is_file() {
+                let cmd = dir.join(format!("{provider}.cmd"));
+                if cmd.is_file() {
+                    file = cmd;
+                }
+            }
+            if !file.is_file() {
+                let ps1 = dir.join(format!("{provider}.ps1"));
+                if ps1.is_file() {
+                    file = ps1;
+                }
+            }
+            if provider == "claude" && !file.is_file() {
+                file = dir.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+            }
+        }
+        if file.is_file() {
+            return Some(file);
+        }
+    }
+    None
+}
+
+pub fn set_executable_overrides(values: impl IntoIterator<Item = (String, String)>) {
+    let overrides = OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut overrides) = overrides.lock() {
+        overrides.clear();
+        for (provider, path) in values {
+            if !path.trim().is_empty() {
+                overrides.insert(provider, PathBuf::from(path));
+            }
+        }
+    }
+    refresh_executables();
+}
+
+pub fn executable(provider: &str) -> Option<PathBuf> {
+    let cache = EXECUTABLES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock() {
+        if let Some(path) = cache.get(provider) {
+            return path.clone();
+        }
+    }
+    let found = find_executable(provider);
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(provider.to_owned(), found.clone());
+    }
+    found
+}
+
+pub fn refresh_executables() {
+    if let Some(cache) = EXECUTABLES.get() {
+        if let Ok(mut cache) = cache.lock() {
+            cache.clear();
+        }
+    }
+}
+
+pub fn valid_model(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 160
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:+[]@".contains(c))
+}
+
+pub fn codex_models() -> Vec<String> {
+    let home = env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|p| p.join(".codex")));
+    let Some(home) = home else { return vec![] };
+    for name in ["models_cache.json", "cockpit-model-catalog.json"] {
+        let path = home.join(name);
+        if !path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 8 * 1024 * 1024)
+        {
+            continue;
+        }
+        let Some(data) = std::fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+        else {
+            continue;
+        };
+        let ids: Vec<_> = data["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["visibility"].as_str().is_none_or(|s| s == "list"))
+            .filter_map(|m| m["slug"].as_str())
+            .filter(|s| valid_model(s))
+            .take(80)
+            .map(str::to_owned)
+            .collect();
+        if !ids.is_empty() {
+            return ids;
+        }
+    }
+    vec![]
+}
+
+fn add_model(models: &mut Vec<String>, seen: &mut HashSet<String>, value: &str) {
+    let value = value.trim();
+    if valid_model(value) && seen.insert(value.to_owned()) {
+        models.push(value.to_owned());
+    }
+}
+
+fn add_json_model(value: &Value, models: &mut Vec<String>, seen: &mut HashSet<String>) {
+    if let Some(model) = value.as_str() {
+        add_model(models, seen, model);
+    } else if let Some(model) = value.get("model").and_then(Value::as_str) {
+        add_model(models, seen, model);
+    }
+}
+
+/// Read model IDs already configured by a native CLI without starting that CLI.
+/// This is intentionally local-only. Network-backed model discovery belongs to
+/// an explicit refresh action so opening TernDock never waits on a provider.
+pub fn configured_models(provider: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    let mut seen = HashSet::new();
+    match provider {
+        "codex" => models.extend(codex_models()),
+        "claude" => {
+            for value in ["sonnet", "opus", "haiku"] {
+                add_model(&mut models, &mut seen, value);
+            }
+            let home = env::var_os("HOME")
+                .map(PathBuf::from)
+                .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
+                .or_else(|| std::env::home_dir());
+            if let Some(home) = home {
+                for path in [
+                    home.join(".claude/settings.json"),
+                    home.join(".claude/settings.local.json"),
+                ] {
+                    if !path
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() < 2 * 1024 * 1024)
+                    {
+                        continue;
+                    }
+                    if let Ok(data) = std::fs::read(path)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                        .ok_or(())
+                    {
+                        add_json_model(&data["model"], &mut models, &mut seen);
+                        if let Some(env) = data.get("env").and_then(Value::as_object) {
+                            for key in [
+                                "ANTHROPIC_MODEL",
+                                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                                "ANTHROPIC_SMALL_FAST_MODEL",
+                            ] {
+                                if let Some(value) = env.get(key).and_then(Value::as_str) {
+                                    add_model(&mut models, &mut seen, value);
+                                }
+                            }
+                        }
+                        if let Some(options) = data
+                            .pointer("/modelPicker/options")
+                            .and_then(Value::as_array)
+                        {
+                            for option in options {
+                                add_json_model(option, &mut models, &mut seen);
+                            }
+                        }
+                    }
+                }
+            }
+            for key in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+            ] {
+                if let Some(value) = env::var_os(key).and_then(|v| v.into_string().ok()) {
+                    add_model(&mut models, &mut seen, &value);
+                }
+            }
+            if let Some(value) =
+                env::var_os("CLAUDE_CODE_MODEL_CAPABILITIES").and_then(|v| v.into_string().ok())
+            {
+                for item in value.split(';') {
+                    if let Some((model, _)) = item.split_once('=') {
+                        add_model(&mut models, &mut seen, model);
+                    }
+                }
+            }
+        }
+        "agy" => {
+            for value in [
+                "gemini-4-neon-high",
+                "gemini-4-neon-medium",
+                "gemini-4-carbon-medium",
+                "gemini-4-hydrogen-high",
+            ] {
+                add_model(&mut models, &mut seen, value);
+            }
+        }
+        _ => {}
+    }
+    models
+}
+
+pub struct Process {
+    provider: String,
+    child: Child,
+    stdin: ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+}
+
+impl Process {
+    async fn start(
+        provider: &str,
+        directory: &str,
+        session: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Self, String> {
+        let path = executable(provider)
+            .ok_or_else(|| format!("没有找到 {provider}，请先安装并登录原生 CLI"))?;
+        let mut args: Vec<String> = match provider {
+            "claude" => vec![
+                "-p".into(),
+                "--verbose".into(),
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--include-partial-messages".into(),
+            ],
+            "agy" => vec![
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+            ],
+            _ => return Err("该执行端不支持常驻流式会话".into()),
+        };
+        if let Some(model) = model {
+            args.extend(["--model".into(), model.into()]);
+        }
+        if let Some(session) = session {
+            args.extend(["--resume".into(), session.into()]);
+        }
+        let mut command = command_for(path);
+        command
+            .current_dir(directory)
+            .args(args)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let mut child = command.spawn().map_err(|e| format!("启动失败：{e}"))?;
+        let stdin = child.stdin.take().ok_or("无法连接 CLI 输入")?;
+        let stdout = child.stdout.take().ok_or("无法连接 CLI 输出")?;
+        Ok(Self {
+            provider: provider.into(),
+            child,
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+        })
+    }
+
+    async fn turn(
+        &mut self,
+        prompt: &str,
+        signal: &mut oneshot::Receiver<()>,
+        mut update: impl FnMut(&str, &str),
+    ) -> Result<Response, String> {
+        let input = if self.provider == "claude" {
+            json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":prompt}]}}).to_string()
+        } else {
+            json!({"event":"user","message":{"content":[{"type":"text","text":prompt}]}})
+                .to_string()
+        } + "\n";
+        self.stdin
+            .write_all(input.as_bytes())
+            .await
+            .map_err(|e| format!("发送任务失败：{e}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|e| format!("发送任务失败：{e}"))?;
+        let mut out = Response::default();
+        let mut activity = String::from("正在处理");
+        let mut sent = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        loop {
+            let line = tokio::select! {
+                _ = &mut *signal => {
+                    let _ = self.child.kill().await;
+                    return Err("已停止。已产生的文件变更仍在工作区。".into());
+                }
+                line = self.lines.next_line() => line.map_err(|e| e.to_string())?,
+            };
+            let Some(line) = line else {
+                return Err("原生 CLI 已退出，请重试".into());
+            };
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                let before = out.text.len();
+                let event = out.accept(&value);
+                if let Some(ref label) = event {
+                    activity = label.clone();
+                }
+                if out.finished
+                    || event.is_some()
+                    || (out.text.len() != before && sent.elapsed().as_millis() >= 65)
+                {
+                    update(&out.text, &activity);
+                    sent = std::time::Instant::now();
+                }
+                if out.finished {
+                    return Ok(out);
+                }
+            }
+        }
+    }
+}
+
+fn command_for(path: PathBuf) -> Command {
+    if cfg!(windows) && path.extension().and_then(|s| s.to_str()) == Some("cmd") {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/D", "/S", "/C"]).arg(path);
+        command
+    } else if cfg!(windows) && path.extension().and_then(|s| s.to_str()) == Some("ps1") {
+        let mut command = Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(path);
+        command
+    } else {
+        Command::new(path)
+    }
+}
+
+pub async fn start_persistent(
+    provider: &str,
+    directory: &str,
+    session: Option<&str>,
+    model: Option<&str>,
+) -> Result<SharedProcess, String> {
+    Ok(Arc::new(AsyncMutex::new(
+        Process::start(provider, directory, session, model).await?,
+    )))
+}
+
+pub async fn persistent_turn(
+    process: &SharedProcess,
+    prompt: &str,
+    signal: &mut oneshot::Receiver<()>,
+    update: impl FnMut(&str, &str),
+) -> Result<Response, String> {
+    process.lock().await.turn(prompt, signal, update).await
+}
+
+fn request(
+    provider: &str,
+    session: Option<&str>,
+    model: Option<&str>,
+    prompt: &str,
+) -> (Vec<String>, String) {
+    let mut args: Vec<&str> = match provider {
+        "codex" => vec![
+            "exec",
+            "--sandbox",
+            "workspace-write",
+            "--skip-git-repo-check",
+            "--json",
+        ],
+        "claude" => vec![
+            "-p",
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+        ],
+        "agy" => vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ],
+        _ => unreachable!(),
+    };
+    if let Some(model) = model {
+        args.extend(["--model", model]);
+    }
+    if let Some(s) = session {
+        args.extend([
+            if provider == "codex" {
+                "resume"
+            } else {
+                "--resume"
+            },
+            s,
+        ]);
+    }
+    if provider == "codex" {
+        args.push("-")
+    }
+    let stdin = if provider == "agy" {
+        format!(
+            "{}\n",
+            json!({"event":"user","message":{"content":[{"type":"text","text":prompt}]}})
+        )
+    } else {
+        prompt.to_owned()
+    };
+    (args.into_iter().map(str::to_owned).collect(), stdin)
+}
+
+#[derive(Default, Debug)]
+pub struct Response {
+    pub session: Option<String>,
+    pub text: String,
+    pub error: Option<String>,
+    finished: bool,
+    partial: bool,
+    last_codex_start: Option<usize>,
+}
+fn field<'a>(obj: &'a Value, path: &str) -> &'a str {
+    obj.pointer(path).and_then(Value::as_str).unwrap_or("")
+}
+impl Response {
+    // Return a short activity label, never forward shell output or reasoning.
+    pub fn accept(&mut self, v: &Value) -> Option<String> {
+        let kind = v["type"]
+            .as_str()
+            .or_else(|| v["event"].as_str())
+            .unwrap_or("");
+        for k in ["thread_id", "session_id", "conversation_id"] {
+            if let Some(id) = v[k].as_str().filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 160
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            }) {
+                self.session = Some(id.into());
+            }
+        }
+        match kind {
+            "item.started" => return Some(field(v, "/item/type").into()),
+            "item.completed" if field(v, "/item/type") == "agent_message" => {
+                let text = field(v, "/item/text");
+                // Some CLI versions emit the same commentary and final answer
+                // with distinct item IDs. Compare whole events, never paragraphs.
+                if text.trim().is_empty()
+                    || self
+                        .last_codex_start
+                        .is_some_and(|i| self.text[i..].trim() == text.trim())
+                {
+                    return None;
+                }
+                if !self.text.is_empty() {
+                    self.text.push_str("\n\n")
+                }
+                self.last_codex_start = Some(self.text.len());
+                self.text.push_str(text);
+            }
+            "turn.completed" => self.finished = true,
+            "turn.failed" => self.error = Some(field(v, "/error/message").into()),
+            "error" => return Some(field(v, "/message").chars().take(120).collect()),
+            "stream_event" if field(v, "/event/delta/type") == "text_delta" => {
+                self.partial = true;
+                self.text.push_str(field(v, "/event/delta/text"));
+            }
+            "assistant" => {
+                for part in v["message"]["content"].as_array().into_iter().flatten() {
+                    if part["type"] == "tool_use" {
+                        return Some(field(part, "/name").into());
+                    }
+                    if !self.partial && part["type"] == "text" {
+                        self.text.push_str(field(part, "/text"))
+                    }
+                }
+            }
+            "step_update" => {
+                if field(v, "/step_update/step_type") == "tool" {
+                    return Some(field(v, "/step_update/tool_name").into());
+                }
+                if field(v, "/step_update/step_type") == "agent_response" {
+                    self.text.push_str(field(v, "/step_update/text_delta"))
+                }
+            }
+            "result" => {
+                self.finished = true;
+                let result = &v["result"];
+                if let Some(body) = result
+                    .as_str()
+                    .or_else(|| result["response"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    self.text = body.to_owned()
+                }
+                if v["is_error"] == true
+                    || result["status"].as_str().is_some_and(|s| s != "SUCCESS")
+                {
+                    self.error = Some(if self.text.is_empty() {
+                        format!(
+                            "执行失败 · {}",
+                            result.get("error").unwrap_or(&v["subtype"])
+                        )
+                    } else {
+                        std::mem::take(&mut self.text)
+                    });
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+mod process_tree {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{JobObjects::*, Threading::*},
+    };
+    pub struct Job(isize);
+    impl Drop for Job {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0 as _);
+            }
+        }
+    }
+    pub fn bind(pid: u32) -> std::io::Result<Job> {
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let job = Job(h as isize);
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                (&info as *const _) as _,
+                std::mem::size_of_val(&info) as u32,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if child.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let ok = AssignProcessToJobObject(h, child);
+            let err = std::io::Error::last_os_error();
+            CloseHandle(child);
+            if ok == 0 {
+                return Err(err);
+            }
+            Ok(job)
+        }
+    }
+}
+
+pub async fn execute(
+    agent: &str,
+    directory: &str,
+    session: Option<&str>,
+    model: Option<&str>,
+    prompt: &str,
+    mut update: impl FnMut(&str, &str),
+) -> Result<Response, String> {
+    let path =
+        executable(agent).ok_or_else(|| format!("没有找到 {agent}，请先安装并登录原生 CLI"))?;
+    let (args, input) = request(agent, session, model, prompt);
+    let mut command = command_for(path);
+    command
+        .current_dir(directory)
+        .args(args)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command.spawn().map_err(|e| format!("启动失败：{e}"))?;
+    #[cfg(windows)]
+    let _job = process_tree::bind(child.id().ok_or("进程已退出")?)
+        .map_err(|e| format!("进程管理失败：{e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut err_stream = child.stderr.take().unwrap();
+    let write = async move {
+        stdin.write_all(input.as_bytes()).await?;
+        stdin.shutdown().await
+    };
+    let stderr = async move {
+        let mut buf = [0; 2048];
+        let mut last = Vec::new();
+        while let Ok(n) = err_stream.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            last.extend_from_slice(&buf[..n]);
+            if last.len() > 4096 {
+                last.drain(..last.len() - 4096);
+            }
+        }
+        String::from_utf8_lossy(&last).trim().to_string()
+    };
+    let read = async {
+        let mut out = Response::default();
+        let mut activity = String::from("正在处理");
+        let mut sent = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                let before = out.text.len();
+                let event = out.accept(&v);
+                if let Some(a) = &event {
+                    activity = a.clone()
+                }
+                if event.is_some() || (out.text.len() != before && sent.elapsed().as_millis() >= 65)
+                {
+                    update(&out.text, &activity);
+                    sent = std::time::Instant::now();
+                }
+            }
+        }
+        Ok::<_, String>(out)
+    };
+    let (input_status, errors, output, status) = tokio::join!(write, stderr, read, child.wait());
+    let mut out = output?;
+    let status = status.map_err(|e| e.to_string())?;
+    if !status.success() || !out.finished || out.text.trim().is_empty() || input_status.is_err() {
+        out.error = out.error.filter(|s| !s.is_empty()).or_else(|| {
+            Some(if !errors.is_empty() {
+                errors
+            } else {
+                format!("{agent} 未返回完整结果（{status}）。请检查登录、工作区信任和 CLI 版本。")
+            })
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_model_entries_accept_cli_aliases_and_custom_ids() {
+        let mut models = Vec::new();
+        let mut seen = HashSet::new();
+        add_json_model(&json!({"model":"custom/qwen4[1m]"}), &mut models, &mut seen);
+        add_json_model(
+            &json!({"label":"same","model":"custom/qwen4[1m]"}),
+            &mut models,
+            &mut seen,
+        );
+        add_model(&mut models, &mut seen, "group/never-stuck");
+        assert_eq!(models, ["custom/qwen4[1m]", "group/never-stuck"]);
+    }
+    #[test]
+    fn repeated_codex_final_is_not_another_paragraph() {
+        let mut response = Response::default();
+        for (id, text) in [("a", "准备好了"), ("b", "你好！"), ("c", "你好！\n")] {
+            response.accept(&json!({"type":"item.completed","item":{"id":id,"type":"agent_message","text":text}}));
+        }
+        assert_eq!(response.text, "准备好了\n\n你好！");
+        let mut next = Response::default();
+        next.accept(
+            &json!({"type":"item.completed","item":{"type":"agent_message","text":"重复\n\n重复"}}),
+        );
+        assert_eq!(next.text, "重复\n\n重复");
+    }
+    #[test]
+    fn protocols() {
+        for (start, finish) in [
+            (
+                json!({"type":"thread.started","thread_id":"abc"}),
+                json!({"type":"turn.completed"}),
+            ),
+            (
+                json!({"type":"system","session_id":"abc"}),
+                json!({"type":"result","result":"answer"}),
+            ),
+            (
+                json!({"event":"init","conversation_id":"abc"}),
+                json!({"event":"result","result":{"response":"answer","status":"SUCCESS"}}),
+            ),
+        ] {
+            let mut r = Response::default();
+            r.accept(&start);
+            if start["thread_id"].is_string() {
+                r.accept(&json!({"type":"item.completed","item":{"type":"agent_message","text":"answer"}}));
+            }
+            r.accept(&finish);
+            assert!(r.finished);
+            assert_eq!(r.text, "answer");
+            assert_eq!(r.session.as_deref(), Some("abc"));
+            assert_eq!(r.error, None);
+        }
+    }
+    #[test]
+    fn prompts_only_on_stdin() {
+        for p in PROVIDERS {
+            let (default_args, _) = request(p, None, None, "secret");
+            assert!(!default_args.iter().any(|s| s == "--model"));
+            let (args, input) = request(p, Some("id"), Some("test-model"), "secret");
+            assert!(!args.join(" ").contains("secret"));
+            assert!(input.contains("secret"));
+            assert!(args.contains(&"id".to_string()));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--model", "test-model"])
+            );
+        }
+    }
+}

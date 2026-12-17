@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>TernDock</title>
+    <link rel="stylesheet" href="app.css" />
+    <link rel="icon" href="terndock.png" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header id="top"></header>
+    <div id="workspace">
+      <aside id="left" aria-label="项目与对话">
+        <div id="navigation"></div>
+        <form id="search"></form>
+        <div id="tree"></div>
+      </aside>
+      <div class="grip" id="left-grip"></div>
+      <section id="editor">
+        <div id="bar"></div>
+        <main id="view"></main>
+        <section id="preview" aria-label="文件预览" hidden></section>
+      </section>
+      <div class="grip" id="right-grip"></div>
+      <aside id="right" aria-label="Git 管理与项目文件"></aside>
+    </div>
+    <footer id="status"></footer>
+    <dialog id="modal"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,29 @@
+[package]
+name = "terndock"
+version = "0.1.2"
+edition = "2024"
+description = "TernDock desktop coding workspace"
+license = "Apache-2.0"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2" }
+tauri-plugin-dialog = "2"
+serde = {version="1",features=["derive"]}
+base64 = "0.21"
+serde_json = "1"
+rusqlite = {version="0.32",features=["bundled"]}
+uuid = {version="1",features=["v4"]}
+tokio = {version="1",features=["full"]}
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Security","Win32_System_JobObjects","Win32_System_Threading"]}
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.dev]
+debug = 0

@@ -1,0 +1,321 @@
+import { chromium } from 'playwright-core';
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+import { handoff } from '../ui/context.js';
+import { mkdirSync } from 'node:fs';
+
+const stream = Array.from({ length: 100 }, (_, i) => ({
+  role: i % 2 ? 'assistant' : 'user',
+  text: String(i).repeat(3000),
+  agent: 'codex',
+}));
+assert.ok(handoff({ agent: 'agy', sessions: {}, messages: stream }).length < 9000);
+assert.equal(handoff({ agent: 'agy', sessions: { agy: { seen: 100 } }, messages: stream }), '');
+assert.equal(
+  handoff({
+    agent: 'agy',
+    sessions: { agy: { seen: 98 } },
+    messages: [
+      ...stream.slice(0, 98),
+      { role: 'handoff', text: 'private' },
+      { role: 'error', text: 'private' },
+    ],
+  }),
+  '',
+);
+mkdirSync('target/ui', { recursive: true });
+const browser = await chromium.launch({
+  channel: process.env.BROWSER_CHANNEL || 'msedge',
+  headless: true,
+});
+try {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 765 } });
+  page.setDefaultTimeout(4000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.addInitScript(() => {
+    const chats = [],
+      callbacks = new Map();
+    let seq = 0;
+    const pending = {};
+    window.__TAURI_INTERNALS__ = {
+      transformCallback(fn) {
+        const id = ++seq;
+        callbacks.set(id, fn);
+        return id;
+      },
+      unregisterCallback(id) {
+        callbacks.delete(id);
+      },
+      async invoke(cmd, arg = {}) {
+        const c = chats.find((c) => c.id === arg.id);
+        if (cmd === 'codex_models') return ['gpt-6.3-astra', 'gpt-6.2-sol'];
+        if (cmd === 'settings_get')
+          return {
+            settings: {
+              auto_update: true,
+              update_channel: 'stable',
+              update_repo: 'Xiao-Yang6666/TernDock',
+              providers: {
+                codex: { enabled: true, executable: '', default_model: '' },
+                claude: { enabled: true, executable: '', default_model: '' },
+                agy: { enabled: true, executable: '', default_model: '' },
+              },
+            },
+            plugins: [],
+          };
+        if (cmd === 'settings_save' || cmd === 'plugin_toggle') return {};
+        if (cmd === 'git_status')
+          return {
+            available: true,
+            branch: 'main',
+            entries: [
+              { path: 'src/main.rs', xy: ' M' },
+              { path: 'ui/app.js', xy: 'A ' },
+              { path: 'README.md', xy: '??' },
+            ],
+          };
+        if (cmd === 'git_file') return { content: '@@ -1 +1 @@\n-fn old() {}\n+fn main() {}' };
+        if (cmd === 'read_file')
+          return {
+            content: arg.relative.endsWith('.md')
+              ? '# 项目文档\n<img src=x>'
+              : 'fn main() {\n    println!("Hello");\n}',
+          };
+        if (cmd === 'overview')
+          return structuredClone({ chats, agents: ['codex', 'claude', 'agy'] });
+        if (cmd === 'plugin:dialog|open') return 'E:\\Dev\\TernTTY';
+        if (cmd === 'create') {
+          const chat = {
+            ...arg,
+            id: String(++seq),
+            status: 'todo',
+            title: '新对话',
+            updated: Date.now(),
+            models: { [arg.agent]: arg.model },
+            sessions: {},
+            messages: [],
+          };
+          chats.unshift(chat);
+          return structuredClone(chat);
+        }
+        if (cmd === 'files')
+          return arg.relative
+            ? [{ name: 'main.rs', folder: false }]
+            : [
+                { name: 'src', folder: true },
+                { name: 'ui', folder: true },
+                { name: 'Cargo.toml', folder: false },
+                { name: 'README.md', folder: false },
+              ];
+        if (cmd === 'history') return structuredClone(c);
+        if (cmd === 'change') {
+          if (arg.field === 'delete') chats.splice(chats.indexOf(c), 1);
+          else if (arg.field === 'reset') delete c.sessions[c.agent];
+          else if (arg.field === 'model') c.models[c.agent] = arg.value;
+          else c[arg.field] = arg.value;
+          return;
+        }
+        if (cmd === 'stop') {
+          pending[c.id]();
+          return;
+        }
+        if (cmd === 'send') {
+          c.status = 'running';
+          if (!c.messages.length) c.title = arg.text;
+          if (arg.context) c.messages.push({ role: 'handoff', agent: c.agent, text: arg.context });
+          c.messages.push({ role: 'user', agent: c.agent, text: arg.text });
+          const cb = callbacks.get(arg.events.id);
+          cb({ index: 0, message: { text: '处理中', activity: '查找文件' } });
+          if (arg.text === '等待') await new Promise((r) => (pending[c.id] = r));
+          c.messages.push({
+            role: arg.text === '等待' ? 'error' : 'assistant',
+            agent: c.agent,
+            text:
+              arg.text === '等待'
+                ? '已停止'
+                : '**检查完成**\n\n已定位连接管理模块，下一步检查断线重连时的资源释放。' +
+                  (c.agent === 'claude' ? '\n\n<img onerror=alert(1)>' : ''),
+          });
+          c.status = 'waiting';
+          c.sessions[c.agent] = { id: 'abc', seen: c.messages.length };
+          return structuredClone(c);
+        }
+        throw Error(cmd);
+      },
+    };
+  });
+  await page.goto(pathToFileURL('dist/index.html').href);
+  const click = (sel) => page.locator(sel).first().click();
+  const shot = (name) => page.screenshot({ path: 'target/ui/' + name + '.png' });
+  await page.waitForSelector('.launch');
+  await shot('home');
+  await click('[data-action=settings]');
+  await page.waitForSelector('#settings-form');
+  assert.match(await page.locator('#settings-form').innerText(), /AGENT 配置/);
+  await click('[data-action=cancel]');
+  await click('#home-agent');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.match(await page.innerText('#home-agent'), /Claude Code/);
+  await click('#home-agent');
+  await click('[role=option][data-value=codex]');
+  await click('#home-model');
+  await click('#home-model-options [data-value="gpt-6.3-astra"]');
+  await click('#navigation [data-action=new]');
+  await click('.choose');
+  await page.waitForSelector('#prompt');
+  await page.waitForSelector('.file-row');
+  await click('.folder-row');
+  await click('.file-row:not(.folder-row)');
+  assert.equal(await page.inputValue('#prompt'), '');
+  await page.waitForSelector('#preview .source');
+  assert.match(await page.innerText('#reader'), /fn main/);
+  await shot('preview');
+  await click('.file-row:has-text("README.md")');
+  await page.waitForSelector('#reader h1');
+  assert.equal(await page.locator('#reader img').count(), 0);
+  await click('.preview-bar .btn');
+  await page.waitForSelector('#reader .source');
+  await page.keyboard.press('Escape');
+  await click('.git-entry:has-text("main.rs")');
+  await page.waitForSelector('#reader .added');
+  await shot('diff');
+  await click('[data-action=preview-close]');
+  await click('.file-item [data-action=reference]');
+  assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
+  assert.equal(await page.locator('#preview').isVisible(), false);
+  assert.match(await page.innerText('#model'), /gpt-6.3-astra/);
+  await click('#model');
+  await click('#model-options [data-value="gpt-6.2-sol"]');
+  await page.waitForSelector('#model:has-text("gpt-6.2-sol")');
+  assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
+  await shot('new');
+  for (const side of ['left', 'right']) {
+    const grip = await page.locator('#' + side + '-grip').boundingBox();
+    const pane = page.locator('#' + side);
+    const start = (await pane.boundingBox()).width;
+    await page.mouse.move(grip.x, 200);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + (side === 'left' ? 25 : -25), 200, { steps: 4 });
+    await page.mouse.up();
+    assert.ok((await pane.boundingBox()).width > start);
+    await page.mouse.down();
+    await page.mouse.move(grip.x, 200, { steps: 4 });
+    await page.mouse.up();
+  }
+  await page.keyboard.press('Control+b');
+  assert.equal(await page.locator('#left').isVisible(), false);
+  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+Alt+b');
+  assert.equal(await page.locator('#right').isVisible(), false);
+  await page.keyboard.press('Control+Alt+b');
+  await click('[data-action=folder]');
+  assert.equal(await page.locator('.leaf').count(), 0);
+  await click('[data-action=folder]');
+  await page.waitForSelector('.leaf');
+  await page.locator('#prompt').fill('检查 SSH 连接管理模块');
+  await click('.send');
+  await page.waitForSelector('.assistant');
+  assert.equal(await page.locator('.assistant img').count(), 0);
+  await click('#agent');
+  const popup = page.locator('#agent-options');
+  assert.equal(await popup.locator('[role=option]').count(), 3);
+  assert.equal(
+    await popup.evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(27, 32, 40)',
+  );
+  assert.equal(
+    await popup.locator('[data-value=claude]').evaluate((el) => getComputedStyle(el).color),
+    'rgb(225, 230, 237)',
+  );
+  const box = await popup.boundingBox();
+  assert.ok(box.y + box.height < (await page.locator('#agent').boundingBox()).y);
+  await shot('picker');
+  await page.keyboard.press('Escape');
+  await popup.waitFor({ state: 'hidden' });
+  await click('#agent');
+  await click('#agent-options [data-value=claude]');
+  await page.waitForSelector('.composer .transfer');
+  assert.match(await page.innerText('#model'), /默认模型/);
+  await click('#model');
+  await click('#model-options [data-value="*"]');
+  await page.fill('#custom-model input', 'custom-sonnet');
+  await click('#custom-model button');
+  await page.waitForSelector('#model:has-text("custom-sonnet")');
+  await click('.composer summary');
+  assert.match(await page.inputValue('#context'), /SSH/);
+  await page.fill('#prompt', '继续');
+  await shot('transfer');
+  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+b');
+  await page.setViewportSize({ width: 850, height: 580 });
+  await shot('narrow');
+  assert.equal(await page.locator('#right').isVisible(), false);
+  await page.setViewportSize({ width: 1180, height: 765 });
+  await click('.send');
+  await page.waitForSelector('#messages .assistant .body:has-text("onerror")');
+  assert.equal(await page.locator('.assistant img').count(), 0);
+  await click('#agent');
+  await click('#agent-options [data-value=codex]');
+  await page.waitForSelector('.composer .transfer');
+  await click('.composer summary');
+  assert.doesNotMatch(await page.inputValue('#context'), /SSH/);
+  assert.match(await page.innerText('#model'), /gpt-6.2-sol/);
+  await click('[data-action=clear]');
+  await page.fill('#prompt', '等待');
+  await click('.send');
+  await page.waitForSelector('.stop');
+  await click('[data-action=board]');
+  await click('[data-status=running] .card');
+  await click('.stop');
+  await page.waitForSelector('.failure');
+  await click('[data-action=done]');
+  await page.waitForSelector('.contextbar .done');
+  await click('[data-action=home]');
+  await click('[data-agent=agy]');
+  await click('[data-dir]');
+  await click('[data-action=rename]');
+  await page.fill('#rename input', '优化首页布局');
+  await click('#rename button');
+  await page.waitForSelector('.name:has-text("优化首页布局")');
+  await click('[data-action=board]');
+  await page.waitForSelector('[data-status=todo] .card');
+  await click('#projects');
+  await click('#projects-options [role=option]:last-child');
+  assert.match(await page.innerText('#projects'), /TernTTY/);
+  await shot('board');
+  await page.locator('[data-status=todo] .card').dragTo(page.locator('[data-status=waiting]'));
+  await page.waitForSelector('[data-status=waiting] .card');
+  await click('[data-action=home]');
+  await shot('recent');
+  await page.fill('#search input', 'SSH');
+  assert.equal(await page.locator('.leaf').count(), 1);
+  await click('.leaf');
+  await page.waitForSelector('.contextbar .done');
+  await click('[data-action=options]');
+  await click('[data-action=remove]');
+  await click('[data-action=delete]');
+  await page.waitForSelector('.launch');
+  await page.fill('#idea', '查看构建流程');
+  await page.click('#begin');
+  await page.waitForSelector('.assistant');
+  assert.doesNotMatch(await page.innerText('#right'), /当前任务|对话大纲/);
+  await page.click('[data-action=home]');
+  await page.waitForSelector('.launch');
+  await page.click('#tree [data-action=in-project]');
+  await page.waitForSelector('#prompt');
+  assert.equal(await page.locator('.leaf').count(), 3);
+  await page.fill('#prompt', '整理项目配置');
+  await page.click('.send');
+  await page.waitForSelector('.assistant');
+  await page.waitForSelector('#files .file-row');
+  await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
+  await shot('workspace');
+  await click('#model');
+  await shot('model');
+  assert.deepEqual(errors, []);
+  console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');
+} finally {
+  await browser.close();
+}

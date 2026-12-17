@@ -1,0 +1,9 @@
+{
+  "id": "example-panel",
+  "name": "示例面板",
+  "version": "0.1.0",
+  "description": "TernDock 插件 manifest 示例。安装后默认关闭。",
+  "kind": "panel",
+  "capabilities": ["panel", "read_workspace"],
+  "command": ""
+}
