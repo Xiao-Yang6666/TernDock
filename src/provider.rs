@@ -20,60 +20,170 @@ pub type SharedProcess = Arc<AsyncMutex<Process>>;
 static EXECUTABLES: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
 static OVERRIDES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
-fn executable_names(provider: &str) -> &'static [&'static str] {
-    match provider {
-        "codex" => &["codex", "codex.exe", "codex.cmd", "codex.ps1"],
-        "claude" => &["claude", "claude.exe", "claude.cmd", "claude.ps1"],
-        // Antigravity has been distributed under both names. Keep the short
-        // name for backwards compatibility with existing TernDock installs.
-        "agy" => &[
-            "agy",
-            "agy.exe",
-            "agy.cmd",
-            "agy.ps1",
-            "antigravity",
-            "antigravity.exe",
-            "antigravity.cmd",
-            "antigravity.ps1",
-        ],
-        _ => &[],
+fn runnable(path: &std::path::Path) -> bool {
+    if !path.is_absolute() || !path.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ["exe", "cmd", "bat", "ps1"]
+                    .iter()
+                    .any(|x| ext.eq_ignore_ascii_case(x))
+            })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
     }
 }
 
-fn find_executable(provider: &str) -> Option<PathBuf> {
-    if !PROVIDERS.contains(&provider) {
-        // A stale explicit path should not hide a valid executable on PATH.
+fn in_dir(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+    if !dir.is_absolute() {
+        return None;
     }
-    if let Some(path) = OVERRIDES
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .ok()
-        .and_then(|map| map.get(provider).cloned())
+    #[cfg(windows)]
     {
-        let path = PathBuf::from(path.to_string_lossy().trim().trim_matches('"'));
-        if path.is_file() {
-            return Some(path);
+        let mut files = vec![dir.join(format!("{name}.exe"))];
+        if name == "claude" {
+            files.push(dir.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe"))
         }
+        for ext in ["cmd", "bat", "ps1"] {
+            files.push(dir.join(format!("{name}.{ext}")));
+        }
+        files.into_iter().find(|p| runnable(p))
+    }
+    #[cfg(not(windows))]
+    {
+        let p = dir.join(name);
+        runnable(&p).then_some(p)
+    }
+}
+
+pub fn resolve(name: &str, custom: &str) -> Option<PathBuf> {
+    if !PROVIDERS.contains(&name) {
+        return None;
+    }
+    let custom = custom.trim().trim_matches('"');
+    if !custom.is_empty() {
+        let path = PathBuf::from(custom);
         if path.is_dir() {
-            for name in executable_names(provider) {
-                let candidate = path.join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
+            return in_dir(&path, name);
         }
-        // A stale explicit path should not hide a valid executable on PATH.
+        return runnable(&path).then_some(path);
     }
-    let paths = env::var_os("PATH")?;
-    for dir in env::split_paths(&paths).filter(|p| p.is_absolute()) {
-        for name in executable_names(provider) {
-            let file = dir.join(name);
-            if file.is_file() {
-                return Some(file);
-            }
+    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|d| d.is_absolute() && !d.ends_with(".sandbox-bin"))
+        .collect();
+    if let Some(home) = std::env::home_dir() {
+        for sub in [".local/bin", ".bun/bin", ".cargo/bin", ".agy/bin"] {
+            dirs.push(home.join(sub));
         }
     }
-    None
+    #[cfg(windows)]
+    {
+        if let Some(base) = env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(base).join("npm"))
+        }
+        if let Some(base) = env::var_os("LOCALAPPDATA") {
+            let root = PathBuf::from(base);
+            dirs.push(root.join("agy/bin"));
+            if name == "codex" {
+                let mut bins: Vec<_> = std::fs::read_dir(root.join("OpenAI/Codex/bin"))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|d| d.path())
+                    .collect();
+                bins.sort_by_key(|p| {
+                    std::cmp::Reverse(
+                        p.join("codex.exe")
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .ok(),
+                    )
+                });
+                dirs.extend(bins);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    dirs.extend([
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+        "/usr/bin".into(),
+    ]);
+    // The desktop editor also ships an "antigravity" launcher. Only accept
+    // that spelling as an explicit path, never auto-start the GUI.
+    dirs.iter().find_map(|d| in_dir(d, name))
+}
+
+fn find_executable(provider: &str) -> Option<PathBuf> {
+    let custom = OVERRIDES
+        .get_or_init(Default::default)
+        .lock()
+        .ok()?
+        .get(provider)
+        .cloned()
+        .unwrap_or_default();
+    resolve(provider, &custom.to_string_lossy())
+}
+
+pub async fn probe(name: &str, custom: &str, catalog: bool) -> Result<Value, String> {
+    let path = resolve(name, custom)
+        .ok_or("未找到可执行的 CLI。请选择文件或安装目录，或清空路径恢复自动查找。")?;
+    let mut cmd = command_for(path.clone());
+    let list = catalog && name == "agy";
+    cmd.arg(if list { "models" } else { "--version" })
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(if list { 20 } else { 8 }),
+        cmd.output(),
+    )
+    .await
+    .map_err(|_| "检测超时，请检查 CLI 或网络")?
+    .map_err(|e| format!("无法启动 {} · {e}", path.display()))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!(
+            "CLI 检测失败 · {} · {}",
+            out.status,
+            stderr
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(180)
+                .collect::<String>()
+        ));
+    }
+    if list {
+        let models: Vec<_> = stdout
+            .lines()
+            .filter_map(|s| s.split_once('\t'))
+            .map(|(id, _)| id.trim())
+            .filter(|s| valid_model(s))
+            .take(150)
+            .collect();
+        if models.is_empty() {
+            return Err("没有返回可用模型，请检查登录状态".into());
+        }
+        return Ok(json!({"models":models,"path":path}));
+    }
+    let version = stdout
+        .lines()
+        .chain(stderr.lines())
+        .find(|s| s.chars().any(|c| c.is_ascii_digit()))
+        .ok_or("未收到 CLI 版本信息")?;
+    Ok(json!({"path":path,"version":version.chars().take(100).collect::<String>()}))
 }
 
 pub fn status(provider: &str) -> Value {
@@ -102,7 +212,9 @@ pub fn executable(provider: &str) -> Option<PathBuf> {
     let cache = EXECUTABLES.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(cache) = cache.lock() {
         if let Some(path) = cache.get(provider) {
-            return path.clone();
+            if path.as_ref().is_none_or(|p| runnable(p)) {
+                return path.clone();
+            }
         }
     }
     let found = find_executable(provider);
@@ -174,7 +286,12 @@ fn add_model(models: &mut Vec<String>, seen: &mut HashSet<String>, value: &str) 
 fn add_json_model(value: &Value, models: &mut Vec<String>, seen: &mut HashSet<String>) {
     if let Some(model) = value.as_str() {
         add_model(models, seen, model);
-    } else if let Some(model) = value.get("model").and_then(Value::as_str) {
+    } else if let Some(model) = value
+        .get("model")
+        .or_else(|| value.get("value"))
+        .or_else(|| value.get("id"))
+        .and_then(Value::as_str)
+    {
         add_model(models, seen, model);
     }
 }
@@ -195,11 +312,11 @@ pub fn configured_models(provider: &str) -> Vec<String> {
                 .map(PathBuf::from)
                 .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
                 .or_else(|| std::env::home_dir());
-            if let Some(home) = home {
-                for path in [
-                    home.join(".claude/settings.json"),
-                    home.join(".claude/settings.local.json"),
-                ] {
+            if let Some(home) = env::var_os("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| home.map(|p| p.join(".claude")))
+            {
+                for path in [home.join("settings.json"), home.join("settings.local.json")] {
                     if !path
                         .metadata()
                         .is_ok_and(|m| m.is_file() && m.len() < 2 * 1024 * 1024)
@@ -212,6 +329,9 @@ pub fn configured_models(provider: &str) -> Vec<String> {
                         .ok_or(())
                     {
                         add_json_model(&data["model"], &mut models, &mut seen);
+                        for option in data["availableModels"].as_array().into_iter().flatten() {
+                            add_json_model(option, &mut models, &mut seen);
+                        }
                         if let Some(env) = data.get("env").and_then(Value::as_object) {
                             for key in [
                                 "ANTHROPIC_MODEL",
@@ -275,6 +395,9 @@ pub fn configured_models(provider: &str) -> Vec<String> {
 pub struct Process {
     provider: String,
     child: Child,
+    #[cfg(windows)]
+    _job: process_tree::Job,
+    diagnostics: tokio::task::JoinHandle<String>,
     stdin: ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
 }
@@ -285,6 +408,7 @@ impl Process {
         directory: &str,
         session: Option<&str>,
         model: Option<&str>,
+        bridge: &crate::mcp::Bridge,
     ) -> Result<Self, String> {
         let path = executable(provider)
             .ok_or_else(|| format!("没有找到 {provider}，请先安装并登录原生 CLI"))?;
@@ -312,22 +436,46 @@ impl Process {
         if let Some(session) = session {
             args.extend(["--resume".into(), session.into()]);
         }
-        let mut command = command_for(path);
+        bridge.configure(provider, &mut args);
+        let mut command = command_for(path.clone());
         command
             .current_dir(directory)
             .args(args)
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         command.creation_flags(0x08000000);
-        let mut child = command.spawn().map_err(|e| format!("启动失败：{e}"))?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("启动失败 · {} · {e}", path.display()))?;
+        #[cfg(windows)]
+        let job = process_tree::bind(child.id().ok_or("进程已退出")?)
+            .map_err(|e| format!("进程管理失败：{e}"))?;
+        let mut stderr = child.stderr.take().ok_or("无法连接 CLI 错误输出")?;
+        let diagnostics = tokio::spawn(async move {
+            let mut buf = [0; 1024];
+            let mut tail = Vec::new();
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > 2048 {
+                    tail.drain(..tail.len() - 2048);
+                }
+            }
+            String::from_utf8_lossy(&tail).trim().to_owned()
+        });
         let stdin = child.stdin.take().ok_or("无法连接 CLI 输入")?;
         let stdout = child.stdout.take().ok_or("无法连接 CLI 输出")?;
         Ok(Self {
             provider: provider.into(),
             child,
+            #[cfg(windows)]
+            _job: job,
+            diagnostics,
             stdin,
             lines: BufReader::new(stdout).lines(),
         })
@@ -365,7 +513,18 @@ impl Process {
                 line = self.lines.next_line() => line.map_err(|e| e.to_string())?,
             };
             let Some(line) = line else {
-                return Err("原生 CLI 已退出，请重试".into());
+                let reason = tokio::time::timeout(
+                    std::time::Duration::from_millis(350),
+                    &mut self.diagnostics,
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+                return Err(format!(
+                    "{} 已退出，请检查模型、登录与启动参数。 {reason}",
+                    self.provider
+                ));
             };
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                 let before = out.text.len();
@@ -389,11 +548,12 @@ impl Process {
 }
 
 fn command_for(path: PathBuf) -> Command {
-    if cfg!(windows) && path.extension().and_then(|s| s.to_str()) == Some("cmd") {
-        let mut command = Command::new("cmd.exe");
-        command.args(["/D", "/S", "/C"]).arg(path);
-        command
-    } else if cfg!(windows) && path.extension().and_then(|s| s.to_str()) == Some("ps1") {
+    // Rust's Windows process launcher quotes batch paths and arguments.
+    if cfg!(windows)
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+    {
         let mut command = Command::new("powershell.exe");
         command
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
@@ -409,10 +569,15 @@ pub async fn start_persistent(
     directory: &str,
     session: Option<&str>,
     model: Option<&str>,
+    bridge: &crate::mcp::Bridge,
 ) -> Result<SharedProcess, String> {
     Ok(Arc::new(AsyncMutex::new(
-        Process::start(provider, directory, session, model).await?,
+        Process::start(provider, directory, session, model, bridge).await?,
     )))
+}
+
+pub async fn alive(process: &SharedProcess) -> bool {
+    matches!(process.lock().await.child.try_wait(), Ok(None))
 }
 
 pub async fn persistent_turn(
@@ -635,12 +800,14 @@ pub async fn execute(
     session: Option<&str>,
     model: Option<&str>,
     prompt: &str,
+    bridge: &crate::mcp::Bridge,
     mut update: impl FnMut(&str, &str),
 ) -> Result<Response, String> {
     let path =
         executable(agent).ok_or_else(|| format!("没有找到 {agent}，请先安装并登录原生 CLI"))?;
-    let (args, input) = request(agent, session, model, prompt);
-    let mut command = command_for(path);
+    let (mut args, input) = request(agent, session, model, prompt);
+    bridge.configure(agent, &mut args);
+    let mut command = command_for(path.clone());
     command
         .current_dir(directory)
         .args(args)
@@ -650,7 +817,9 @@ pub async fn execute(
         .stderr(Stdio::piped());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let mut child = command.spawn().map_err(|e| format!("启动失败：{e}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("启动失败 · {} · {e}", path.display()))?;
     #[cfg(windows)]
     let _job = process_tree::bind(child.id().ok_or("进程已退出")?)
         .map_err(|e| format!("进程管理失败：{e}"))?;
@@ -739,6 +908,30 @@ mod tests {
             &json!({"type":"item.completed","item":{"type":"agent_message","text":"重复\n\n重复"}}),
         );
         assert_eq!(next.text, "重复\n\n重复");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_npm_shims() {
+        let dir = env::temp_dir().join(format!("dock test {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude"), "#!/bin/sh").unwrap();
+        assert!(in_dir(&dir, "claude").is_none());
+        std::fs::write(dir.join("claude.cmd"), "@echo version 1.0").unwrap();
+        assert_eq!(in_dir(&dir, "claude").unwrap(), dir.join("claude.cmd"));
+        let native = dir.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, "stub").unwrap();
+        assert_eq!(in_dir(&dir, "claude").unwrap(), native);
+        assert!(resolve("other", "").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "uses installed tools, no model request"]
+    async fn installed_cli_versions() {
+        for name in PROVIDERS {
+            let result = probe(name, "", false).await.unwrap();
+            println!("{name} {result}");
+        }
     }
     #[test]
     fn protocols() {

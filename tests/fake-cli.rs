@@ -12,6 +12,18 @@ fn main() {
         .to_string_lossy()
         .to_string();
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if name == "codex" {
+        assert!(
+            args.iter()
+                .any(|a| a.starts_with("mcp_servers.terndock.args="))
+        )
+    }
+    if name == "claude" {
+        assert!(
+            args.iter()
+                .any(|a| a.contains("--mcp") && a.contains("workspace.sqlite"))
+        )
+    }
     let expected = match name.as_str() {
         "codex" => "gpt-6.3-astra",
         "claude" => "opus",

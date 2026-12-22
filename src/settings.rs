@@ -26,6 +26,8 @@ pub struct AppSettings {
     pub providers: HashMap<String, ProviderSettings>,
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    #[serde(default = "default_true")]
+    pub task_mcp: bool,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
     #[serde(default = "default_update_repo")]
@@ -64,6 +66,7 @@ impl Default for AppSettings {
         Self {
             providers: default_providers(),
             auto_update: true,
+            task_mcp: true,
             update_channel: default_update_channel(),
             update_repo: default_update_repo(),
             plugin_dir: String::new(),
@@ -104,6 +107,8 @@ pub struct PluginManifest {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub command: String,
+    #[serde(default)]
+    pub prompts: Vec<String>,
     #[serde(skip)]
     pub directory: String,
     #[serde(default)]
@@ -160,6 +165,12 @@ pub fn scan_plugins(root: &Path, enabled: &[String]) -> Vec<PluginManifest> {
             continue;
         }
         let path = dir.join("plugin.json");
+        if !path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 65536)
+        {
+            continue;
+        }
         let Ok(bytes) = fs::read(&path) else { continue };
         let Ok(mut manifest) = serde_json::from_slice::<PluginManifest>(&bytes) else {
             continue;
@@ -170,6 +181,10 @@ pub fn scan_plugins(root: &Path, enabled: &[String]) -> Vec<PluginManifest> {
         {
             continue;
         }
+        manifest
+            .prompts
+            .retain(|s| !s.trim().is_empty() && s.chars().count() <= 500);
+        manifest.prompts.truncate(8);
         manifest.directory = dir.to_string_lossy().to_string();
         manifest.enabled = enabled.iter().any(|id| id == &manifest.id);
         found.push(manifest);

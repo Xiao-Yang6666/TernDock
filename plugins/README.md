@@ -1,6 +1,6 @@
 # TernDock 插件
 
-每个插件是一个文件夹，至少包含 `plugin.json`。插件目录默认位于当前用户的应用数据目录下的 `plugins` 文件夹，也可以在设置中改成其他路径。
+每个插件是一个文件夹，至少包含 `plugin.json`。插件目录默认位于当前用户的应用数据目录下的 `plugins` 文件夹，设置页会显示实际位置。
 
 ## Manifest
 
@@ -16,7 +16,7 @@
 }
 ```
 
-插件能力必须显式声明。当前版本只发现和启用 manifest，不会自动执行 `command`，后续插件运行时会继续沿用这个权限边界。插件来自第三方时请先检查源代码，尤其是 `execute`、`network`、`read_workspace` 和 `write_workspace` 能力。
+插件能力必须显式声明。当前支持 `kind: prompts` 配合 `composer` 能力，详见 [代码审查示例](review-prompts/plugin.json)。每个插件可提供 8 条、每条至多 500 字符的纯文本快捷指令，菜单最多展示 16 条。用户点击后只插入草稿。其他类型只展示清单，`command` 不会执行。插件来自第三方时请先检查源代码，尤其是 `execute`、`network`、`read_workspace` 和 `write_workspace` 能力。
 
 ## 设计原则
 

@@ -1,5 +1,6 @@
 import './style.css';
 import './workspace.css';
+import './controls.css';
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
@@ -101,6 +102,8 @@ let chats = [],
   query = '',
   lastAgent = 'codex',
   generation = 0;
+const answerDrafts = new Map(),
+  positions = new Map();
 const drafts = new Map(),
   contexts = new Map(),
   jobs = new Map();
@@ -149,7 +152,40 @@ let fileVersion = 0,
 let leftWidth = Number(localStorage.getItem('left-width')) || 238,
   rightWidth = Number(localStorage.getItem('right-width')) || 248;
 let lastSide = 'left';
-let boardReturn = 'home';
+const panel = $('#board-panel');
+let promptPlugins = [];
+async function loadPlugins() {
+  const { plugins } = await invoke('settings_get');
+  promptPlugins = plugins
+    .filter((p) => p.enabled && p.kind === 'prompts' && p.capabilities.includes('composer'))
+    .flatMap((p) => p.prompts || [])
+    .slice(0, 16);
+}
+function addPromptMenu() {
+  if (!promptPlugins.length) return;
+  const trigger = document.createElement('button');
+  trigger.className = 'ico';
+  trigger.id = 'prompts';
+  trigger.setAttribute('aria-label', '插件快捷指令');
+  trigger.title = '插件快捷指令';
+  trigger.innerHTML = icon(Puzzle, 15);
+  $('.agent-pref').after(trigger);
+  bindPicker(
+    trigger,
+    promptPlugins.map((value) => ({ value, label: value, mark: icon(Puzzle, 14), check: '' })),
+    '',
+    (value) => {
+      const input = $('#prompt') || $('#idea');
+      input.setRangeText(value, input.selectionStart, input.selectionEnd, 'end');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    },
+  );
+}
+const agentState = (id) => agentStatus.find((a) => a.id === id);
+const agentNote = (id) =>
+  agentState(id)?.enabled === false ? '已停用' : agents.includes(id) ? '已定位' : '未找到';
+const defaultModel = (id) => homeModels[id] ?? agentState(id)?.default_model ?? '';
 function layout() {
   const width = window.innerWidth;
   const hideRight = rightHidden || (!leftHidden && width < 950 && lastSide === 'left');
@@ -208,7 +244,7 @@ function tree() {
     ([...groups]
       .map(([dir, items]) => {
         const show = query || !folded.has(dir);
-        return `<div class="tree-entry"><button data-action="folder" data-root="${esc(dir)}" aria-expanded="${!!show}" title="${esc(dir)}">${icon(show ? ChevronDown : ChevronRight, 14)}${icon(show ? FolderOpen : Folder, 16)}<span class="tree-title">${esc(base(dir))}</span></button><button class="ico" data-action="in-project" data-root="${esc(dir)}" title="在此项目新建对话">${icon(Plus, 15)}</button></div>
+        return `<div class="tree-entry"><button data-action="folder" data-root="${esc(dir)}" aria-expanded="${!!show}" title="${esc(dir)}">${icon(show ? ChevronDown : ChevronRight, 14)}${icon(show ? FolderOpen : Folder, 16)}<span class="tree-title">${esc(base(dir))}</span></button><button class="ico" data-action="project-board" title="查看项目任务" data-root="${esc(dir)}">${icon(Columns3, 14)}</button><button class="ico" data-action="in-project" data-root="${esc(dir)}" title="在此项目新建对话">${icon(Plus, 15)}</button></div>
  ${show ? '<div class="leaves">' + items.map((c) => `<button class="leaf ${c.id === route ? 'active' : ''}" data-action="chat" data-id="${c.id}" title="${esc(c.title)} · ${names[c.agent]} · ${stages[c.status]}">${logo(c.agent, 15)}<span>${esc(c.title)}</span><i class="${c.status}"></i></button>`).join('') + '</div>' : ''}`;
       })
       .join('') ||
@@ -220,7 +256,17 @@ function chrome() {
   $('#top').innerHTML =
     `<img src="terndock.png" alt=""><strong>TernDock</strong>${button('left', PanelLeft, '项目侧栏 · Ctrl B')}<button class="center" data-action="search">${icon(Search, 14)}<span>${esc(chat ? base(chat.dir) : '搜索项目和对话')}</span><kbd>Ctrl K</kbd></button><div class="grow"></div>${button('right', PanelRight, '详情侧栏 · Ctrl Alt B')}`;
   $('#navigation').innerHTML =
-    `<button data-action="new" class="${route === 'home' ? 'on' : ''}">${icon(MessageSquarePlus)}新对话<kbd>Ctrl N</kbd></button><button data-action="board" class="${route === 'board' ? 'on' : ''}">${icon(Columns3)}任务看板<kbd>${chats.filter((c) => c.status !== 'done').length}</kbd></button>`;
+    `<button data-action="new" class="${route === 'home' ? 'on' : ''}">${icon(MessageSquarePlus)}新对话<kbd>Ctrl N</kbd></button><button data-action="board" class="${!panel.hidden ? 'on' : ''}">${icon(Columns3)}任务看板<kbd>${chats.filter((c) => c.status !== 'done').length}</kbd></button>`;
+  $('#navigation').insertAdjacentHTML(
+    'beforeend',
+    '<button data-action="inbox">' +
+      icon(History) +
+      '待确认问题<kbd>' +
+      chats.reduce((n, c) => n + (c.pending || 0), 0) +
+      '</kbd></button><button data-action="settings">' +
+      icon(Settings) +
+      'Agent 设置<kbd>Ctrl ,</kbd></button>',
+  );
   if (!$('#search input')) {
     $('#search').innerHTML =
       icon(Search, 14) + '<input placeholder="筛选项目和对话" aria-label="筛选项目和对话">';
@@ -236,7 +282,7 @@ function chrome() {
   $('#search input').value = query;
   tree();
   $('#bar').innerHTML =
-    `<button class="tab ${route === 'home' ? 'on' : ''}" data-action="home">${icon(House, 15)}工作台</button><button class="tab ${route === 'board' ? 'on' : ''}" data-action="board">${icon(Columns3, 15)}任务看板</button><div id="tabs">${tabs
+    `<button class="tab ${route === 'home' ? 'on' : ''}" data-action="home">${icon(House, 15)}工作台</button><div id="tabs">${tabs
       .map((id) => chats.find((c) => c.id === id))
       .filter(Boolean)
       .map(
@@ -246,9 +292,10 @@ function chrome() {
       .join('')}</div>${button('new', Plus, '新对话 · Ctrl N')}`;
   $('#tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('#status').innerHTML =
-    `<b>TernDock ${version}</b><span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><button data-action="agents"><i class="${agents.length ? 'ok' : ''}"></i>${agents.length} / 3 个工具已检测</button>${button('settings', Settings, '设置')}${button('refresh', RefreshCw, '重新检测工具')}`;
+    `<b>TernDock ${version}</b><span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><button data-action="agents"><i class="${agents.length ? 'ok' : ''}"></i>${agents.length} / 3 个工具已定位</button>${button('settings', Settings, '设置')}${button('refresh', RefreshCw, '重新检测工具')}`;
   layout();
   inspector();
+  board();
 }
 function section(key, title, content) {
   return `<details data-group="${key}" ${closedSections.has(key) ? '' : 'open'}><summary>${icon(ChevronRight, 14)}${title}</summary>${content}</details>`;
@@ -261,7 +308,11 @@ function inspector() {
   const links = chats.filter((t) => ['running', 'waiting'].includes(t.status)).slice(0, 10);
   let html = `<div class="side-title">${c ? '项目资源' : '工作区概览'}<div class="grow"></div>${c ? button('reload-files', RefreshCw, '刷新 Git 和文件') : ''}${button('right', X, '收起详情')}</div>`;
   if (c) {
-    html += section('questions', '待确认问题', '<div id="questions"><div class="tree-hint">读取中…</div></div>');
+    html += section(
+      'questions',
+      '待确认问题',
+      '<div id="questions"><div class="tree-hint">读取中…</div></div>',
+    );
     html += section('git', 'Git 管理', `<div id="git"><div class="tree-hint">读取中…</div></div>`);
     html += section(
       'files',
@@ -298,7 +349,7 @@ function inspector() {
         Object.entries(names)
           .map(
             ([p, n]) =>
-              `<button class="row" data-action="quick" data-agent="${p}">${logo(p, 16)}<b>${n}</b><small>${agents.includes(p) ? '已检测' : '未找到'}</small></button>`,
+              `<button class="row" data-action="quick" data-agent="${p}">${logo(p, 16)}<b>${n}</b><small>${agentNote(p)}</small></button>`,
           )
           .join('') +
         '</div>',
@@ -323,16 +374,31 @@ function inspector() {
   panel.scrollTop = scroll;
   loadQuestions(c?.id || null, version);
 }
-async function loadQuestions(chatId, version) {
-  const target = $('#questions');
+async function loadQuestions(chatId, version, target = $('#questions')) {
   if (!target) return;
   try {
     const rows = await invoke('questions', { chatId });
     if (version !== fileVersion || !target.isConnected) return;
+    if (target.dataset.snapshot === JSON.stringify(rows)) return;
+    const focus = target.contains(document.activeElement)
+      ? document.activeElement.closest('form')?.dataset.question
+      : null;
+    target.dataset.snapshot = JSON.stringify(rows);
     target.innerHTML = rows.length
-      ? rows.map((q) => `<article class="question-card ${esc(q.status)}"><div class="question-head"><span class="question-state">${q.status === 'answered' ? '已回答' : '待回答'}</span><small>${age(q.updated)}</small></div><p>${esc(q.question)}</p>${q.status === 'answered' ? `<div class="question-answer">${esc(q.answer)}</div>` : `<form class="question-form" data-question="${esc(q.id)}"><input required placeholder="输入回答…"><button class="btn primary">回答</button></form>`}</article>`).join('')
+      ? rows
+          .map(
+            (q) =>
+              `<article class="question-card ${esc(q.status)}">${chatId ? '' : '<button class="link" data-action="chat" data-id="' + esc(q.chat_id) + '">' + esc(base(q.dir)) + ' · ' + esc(q.title) + '</button>'}<div class="question-head"><span class="question-state">${q.status === 'answered' ? '已回答' : '待回答'}</span><small>${age(q.updated)}</small></div><p>${esc(q.question)}</p>${q.status === 'answered' ? `<div class="question-answer">${esc(q.answer)}</div>` : `<form class="question-form" data-question="${esc(q.id)}"><input required maxlength="4000" value="${esc(answerDrafts.get(q.id) || '')}" placeholder="输入回答…"><button class="btn primary">回答</button></form>`}</article>`,
+          )
+          .join('')
       : '<div class="tree-hint">暂无待确认问题</div>';
+    for (const form of target.querySelectorAll('.question-form')) {
+      const input = form.querySelector('input');
+      input.oninput = () => answerDrafts.set(form.dataset.question, input.value);
+      if (form.dataset.question === focus) input.focus();
+    }
   } catch {
+    delete target.dataset.snapshot;
     target.innerHTML = '<div class="tree-hint">问题收件区暂不可用</div>';
   }
 }
@@ -403,26 +469,62 @@ function markPreview(button, path, mode) {
   button.classList.toggle('viewing', preview?.path === path && preview?.mode === mode);
 }
 const languageByExtension = {
-  rs: 'rust', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript',
-  jsx: 'javascript', tsx: 'typescript', json: 'json', jsonc: 'json', py: 'python',
-  rb: 'ruby', go: 'go', java: 'java', kt: 'kotlin', c: 'c', h: 'c', cpp: 'cpp',
-  hpp: 'cpp', cs: 'csharp', swift: 'swift', css: 'css', scss: 'css', html: 'html',
-  xml: 'html', vue: 'vue', svelte: 'svelte', sh: 'shell', bash: 'shell', ps1: 'powershell',
-  yaml: 'yaml', yml: 'yaml', toml: 'toml', sql: 'sql', md: 'markdown', markdown: 'markdown',
+  rs: 'rust',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  ts: 'typescript',
+  jsx: 'javascript',
+  tsx: 'typescript',
+  json: 'json',
+  jsonc: 'json',
+  py: 'python',
+  rb: 'ruby',
+  go: 'go',
+  java: 'java',
+  kt: 'kotlin',
+  c: 'c',
+  h: 'c',
+  cpp: 'cpp',
+  hpp: 'cpp',
+  cs: 'csharp',
+  swift: 'swift',
+  css: 'css',
+  scss: 'css',
+  html: 'html',
+  xml: 'html',
+  vue: 'vue',
+  svelte: 'svelte',
+  sh: 'shell',
+  bash: 'shell',
+  ps1: 'powershell',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'toml',
+  sql: 'sql',
+  md: 'markdown',
+  markdown: 'markdown',
 };
 const keywordSets = {
   rust: 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while',
-  javascript: 'as async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while with yield',
-  typescript: 'as async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof interface let namespace never new null of private protected public readonly return static super switch this throw true try type typeof undefined var void while with yield',
-  python: 'and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield',
+  javascript:
+    'as async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while with yield',
+  typescript:
+    'as async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof interface let namespace never new null of private protected public readonly return static super switch this throw true try type typeof undefined var void while with yield',
+  python:
+    'and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield',
   go: 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil',
   java: 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null',
-  kotlin: 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg',
+  kotlin:
+    'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg',
   c: 'auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while true false NULL',
   cpp: 'alignas alignof auto bool break case catch char class const constexpr continue default delete do double else enum explicit export extern false float for friend if inline int long namespace new nullptr operator private protected public register return short signed sizeof static struct switch template this throw true try typedef typename union unsigned using virtual void volatile while',
-  csharp: 'abstract as base bool break byte case catch char class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while',
-  swift: 'associatedtype break case class continue convenience default defer deinit didSet do else enum extension false fallthrough final for func get guard if import in init inout internal is let nil open operator private protocol public repeat required rethrows return self Self set static struct subscript super switch throw throws true try typealias var where while weak willSet',
-  shell: 'case do done elif else esac fi for function if in select then time until while do done export local readonly set unset true false',
+  csharp:
+    'abstract as base bool break byte case catch char class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while',
+  swift:
+    'associatedtype break case class continue convenience default defer deinit didSet do else enum extension false fallthrough final for func get guard if import in init inout internal is let nil open operator private protocol public repeat required rethrows return self Self set static struct subscript super switch throw throws true try typealias var where while weak willSet',
+  shell:
+    'case do done elif else esac fi for function if in select then time until while do done export local readonly set unset true false',
   sql: 'select from where insert into update delete create alter drop table index join inner left right on as and or not null values group by order having limit offset distinct union all count sum avg min max',
 };
 function previewLanguage(path) {
@@ -431,8 +533,11 @@ function previewLanguage(path) {
 }
 function highlightLine(line, language) {
   const keywords = new Set((keywordSets[language] || '').split(/\s+/));
-  const pattern = /(\/\/.*$|\/\*.*?\*\/|#.*$|<!--.*?-->|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
-  let result = '', cursor = 0, match;
+  const pattern =
+    /(\/\/.*$|\/\*.*?\*\/|#.*$|<!--.*?-->|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
+  let result = '',
+    cursor = 0,
+    match;
   while ((match = pattern.exec(line))) {
     result += esc(line.slice(cursor, match.index));
     const token = match[0];
@@ -441,7 +546,8 @@ function highlightLine(line, language) {
     else if (/^["'`]/.test(token)) kind = 'string';
     else if (/^\d/.test(token)) kind = 'number';
     else if (keywords.has(token)) kind = 'keyword';
-    else if (language === 'json' && /^\s*:/.test(line.slice(match.index + token.length))) kind = 'property';
+    else if (language === 'json' && /^\s*:/.test(line.slice(match.index + token.length)))
+      kind = 'property';
     result += kind === 'plain' ? esc(token) : `<span class="tok-${kind}">${esc(token)}</span>`;
     cursor = match.index + token.length;
   }
@@ -633,12 +739,18 @@ const modelLists = {
     'claude-sonnet-5-5-medium',
   ],
 };
+try {
+  const saved = JSON.parse(localStorage.getItem('agy-models'));
+  if (Array.isArray(saved) && saved.length) modelLists.agy = saved;
+} catch {}
 function modelButton(id, model, disabled = false) {
   const label = esc(model || '默认模型');
   return `<button class="select model" id="${id}" aria-label="切换模型 · ${label}" title="${model ? label : '使用 CLI 默认设置'}" ${disabled ? 'disabled' : ''}><span>${label}</span>${icon(ChevronDown, 13)}</button>`;
 }
 function bindModel(trigger, agent, model = '', save) {
-  const options = [...new Set(['', ...modelLists[agent], model, '*'])].map((value) => ({
+  const options = [
+    ...new Set(['', agentState(agent)?.default_model || '', ...modelLists[agent], model, '*']),
+  ].map((value) => ({
     value,
     label: value === '*' ? '自定义模型 ID…' : value || '默认模型',
     mark: value === '*' ? icon(Pencil, 14) : '',
@@ -684,14 +796,22 @@ async function refreshConfiguredModels() {
   );
   let changed = false;
   for (const [provider, values] of entries) {
+    if (provider === 'agy' && localStorage.getItem('agy-models')) continue;
     if (values.length && values.join('\0') !== modelLists[provider].join('\0')) {
       modelLists[provider] = values;
       changed = true;
     }
   }
-  if (changed && !jobs.size) {
-    if (route === 'home') home();
-    else if (chat) conversation();
+  if (changed) {
+    if (route === 'home' && $('#home-model'))
+      bindModel($('#home-model'), lastAgent, defaultModel(lastAgent), (value) => {
+        homeModels[lastAgent] = value;
+        home();
+      });
+    else if (chat && $('#model')) {
+      const c = chat;
+      bindModel($('#model'), c.agent, c.models?.[c.agent], (value) => edit('model', value, c.id));
+    }
   }
 }
 
@@ -701,12 +821,16 @@ function agentOptions() {
     label,
     mark: logo(value),
     check: icon(Check, 15),
-    note: agents.includes(value) ? '' : '未检测到',
+    note: agents.includes(value) ? '' : agentNote(value) + ' · 配置',
   }));
 }
 async function startIn(dir, agent, initial = '') {
   if (!dir) return;
-  const c = await invoke('create', { dir, agent, model: homeModels[agent] || '' });
+  if (!agents.includes(agent)) {
+    await settingsDialog(agent);
+    return;
+  }
+  const c = await invoke('create', { dir, agent, model: defaultModel(agent) });
   folded.delete(dir);
   query = '';
   homeDir = dir;
@@ -723,7 +847,7 @@ function home() {
   const dir = homeDir || projects()[0] || '';
   view.innerHTML = `<section class="launch"><div class="wordmark"><img src="terndock.png" alt=""><h1>TernDock</h1><svg class="flight" viewBox="0 0 460 92" preserveAspectRatio="none">${flight}</svg></div>
  <div class="composer"><textarea id="idea" placeholder="描述任务，开始新对话…" aria-label="新任务">${esc(idea)}</textarea>
- <div class="row">${agentButton('home-agent', lastAgent)}${modelButton('home-model', homeModels[lastAgent])}
+ <div class="row">${agentButton('home-agent', lastAgent)}${modelButton('home-model', defaultModel(lastAgent))}${button('settings', Settings, '配置当前 Agent', 'ico agent-pref')}
  <button id="open-folder" class="btn" title="${esc(dir || '选择项目文件夹')}">${icon(FolderOpen, 15)}<span>${dir ? esc(base(dir)) : '选择项目'}</span>${icon(ChevronDown, 13)}</button>
  <div class="grow"></div><button class="send" id="begin" title="开始对话">${icon(ArrowUp, 17)}</button></div></div>
  <h3>快速开始</h3>
@@ -742,15 +866,17 @@ function home() {
      : ''
  }
  </section>`;
+  addPromptMenu();
   $('#idea').oninput = (e) => {
     idea = e.target.value;
   };
-  bindModel($('#home-model'), lastAgent, homeModels[lastAgent], (value) => {
+  bindModel($('#home-model'), lastAgent, defaultModel(lastAgent), (value) => {
     homeModels[lastAgent] = value;
     home();
     $('#idea').focus();
   });
   bindPicker($('#home-agent'), agentOptions(), lastAgent, (value) => {
+    if (!agents.includes(value)) return guard(settingsDialog)(value);
     lastAgent = value;
     home();
     $('#idea').focus();
@@ -761,6 +887,7 @@ function home() {
     $('#idea').focus();
   });
   $('#begin').onclick = guard(async () => {
+    if (!agents.includes(lastAgent)) return settingsDialog(lastAgent);
     const start = $('#begin');
     start.disabled = true;
     try {
@@ -794,51 +921,190 @@ function bindProjects() {
   });
 }
 function board() {
-  const panel = $('#board-panel');
-  if (!panel) return;
-  panel.hidden = false;
-  panel.innerHTML = `<section class="board"><div class="row"><div><span class="eyebrow">工作区</span><h2>任务看板</h2></div><div class="grow"></div>${selector()}<button class="btn primary" data-action="new">${icon(Plus)}新对话</button>${button('board-close', X, '返回当前工作区')}</div><p class="board-help">拖动任务调整状态，点击卡片回到对话。当前对话会保留在后台，不会丢失草稿。</p><div class="columns">${Object.entries(
-    stages,
-  )
-    .map(([s, n]) => {
-      const rows = chats.filter((c) => c.status === s && (!filter || filter === c.dir));
-      return `<section class="column" data-status="${s}"><h3 class="${s}">${icon(marks[s])}${n} <small>${rows.length}</small></h3>${rows.map((c) => `<button class="card" data-action="chat" data-id="${c.id}" draggable="${s !== 'running'}"><span class="row">${logo(c.agent)}${names[c.agent]}<small>${age(c.updated)}</small></span><strong>${esc(c.title)}</strong><span class="folder">${icon(Folder, 14)}${esc(base(c.dir))}</span></button>`).join('') || '<div class="vacant">暂无任务</div>'}</section>`;
-    })
-    .join('')}</div></section>`;
+  if (panel.hidden) return;
+  const scroll = new Map(
+    [...panel.querySelectorAll('.lane')].map((el) => [
+      el.parentElement.dataset.status,
+      el.scrollTop,
+    ]),
+  );
+  const rows = chats.filter((c) => !filter || c.dir === filter);
+  const pending = rows.reduce((n, c) => n + (c.pending || 0), 0);
+  panel.innerHTML = `<section class="board"><div class="row board-head">${icon(Columns3, 16)}<h2>任务看板</h2><small>${rows.length} 项</small>${selector()}<div class="grow"></div>
+    ${pending ? `<button class="pending-link" data-action="inbox">${pending} 个待确认</button>` : ''}
+    <button class="btn primary" data-action="board-add">${icon(Plus, 14)}新任务</button>${button('board-close', X, '收起看板 · Esc')}</div>
+    <div class="columns">${Object.entries(stages)
+      .map(([stage, label]) => {
+        const items = rows.filter((c) => c.status === stage);
+        return `<section class="column" data-status="${stage}"><h3 class="${stage}">${icon(marks[stage], 14)}${label}<small>${items.length}</small></h3><div class="lane">${
+          items
+            .map(
+              (c) => `<div class="task-row ${c.id === route ? 'current' : ''}">
+        <button class="card" data-action="chat" data-id="${c.id}" draggable="${stage !== 'running'}" title="${esc(c.dir)} · ${esc(c.title)}">
+          <strong>${esc(c.title)}</strong><span class="row">${logo(c.agent, 14)}<span class="file-label">${esc(base(c.dir))}</span><small>${c.pending ? c.pending + ' 个待确认' : age(c.updated)}</small></span>
+        </button>${stage === 'running' ? `<button class="task-edit ico" data-action="board-stop" data-id="${c.id}" title="停止执行">${icon(Square, 13)}</button>` : `<select class="task-edit" aria-label="调整任务状态 · ${esc(c.title)}" title="调整任务状态" data-move="${c.id}">${['todo', 'waiting', 'done'].map((s) => `<option value="${s}" ${stage === s ? 'selected' : ''}>${stages[s]}</option>`).join('')}</select>`}</div>`,
+            )
+            .join('') || '<div class="vacant">暂无任务</div>'
+        }</div></section>`;
+      })
+      .join('')}</div></section>`;
   bindProjects();
-  for (const el of panel.querySelectorAll('[draggable=true]'))
-    el.ondragstart = (e) => e.dataTransfer.setData('text/plain', el.dataset.id);
-  for (const col of panel.querySelectorAll('.column:not([data-status=running])')) {
+  for (const col of panel.querySelectorAll('.column')) {
+    col.querySelector('.lane').scrollTop = scroll.get(col.dataset.status) || 0;
+    if (col.dataset.status === 'running') continue;
     col.ondragover = (e) => {
       e.preventDefault();
       col.classList.add('over');
     };
     col.ondragleave = () => col.classList.remove('over');
-    col.ondrop = guard(async (e) => {
+    col.ondrop = (e) => {
       e.preventDefault();
       col.classList.remove('over');
-      const id = e.dataTransfer.getData('text/plain');
-      if (chats.some((c) => c.id === id && c.status !== 'running'))
-        await edit('status', col.dataset.status, id);
-    });
+      moveTask(e.dataTransfer.getData('application/x-terndock-task'), col.dataset.status);
+    };
+  }
+  for (const el of panel.querySelectorAll('[draggable=true]'))
+    el.ondragstart = (e) => e.dataTransfer.setData('application/x-terndock-task', el.dataset.id);
+  for (const el of panel.querySelectorAll('[data-move]'))
+    el.onchange = () => moveTask(el.dataset.move, el.value);
+}
+async function moveTask(id, status) {
+  const c = chats.find((t) => t.id === id);
+  if (!c || c.status === 'running' || c.status === status) return;
+  try {
+    await invoke('change', { id, field: 'status', value: status });
+    await syncTasks();
+  } catch (error) {
+    notify(String(error));
+    board();
+  }
+}
+function boardVisibility(show) {
+  panel.hidden = !show;
+  document.body.classList.toggle('with-board', show);
+  for (const b of document.querySelectorAll('#navigation [data-action=board]')) {
+    b.classList.toggle('on', show);
+    b.setAttribute('aria-expanded', String(show));
   }
 }
 function openBoard() {
-  if (route === 'board') {
-    closeBoard();
-    return;
-  }
-  boardReturn = chat?.id || route || 'home';
-  route = 'board';
-  view.hidden = true;
+  if (!panel.hidden) return closeBoard();
+  filter = chat?.dir || '';
+  boardVisibility(true);
   board();
-  chrome();
 }
 function closeBoard() {
-  $('#board-panel').hidden = true;
-  view.hidden = false;
-  const next = boardReturn && boardReturn !== 'board' ? boardReturn : 'home';
-  go(next);
+  boardVisibility(false);
+  panel.replaceChildren();
+}
+let syncing = false,
+  resync = false;
+async function syncTasks() {
+  if (syncing) {
+    resync = true;
+    return;
+  }
+  syncing = true;
+  const gen = generation;
+  try {
+    const data = await invoke('overview');
+    if (gen !== generation) return;
+    const latest = data.chats.find((t) => t.id === route);
+    if (chat && latest && latest.status !== chat.status && !jobs.has(route)) {
+      chat.status = latest.status;
+      const badgeEl = $('.contextbar .badge');
+      if (badgeEl) badgeEl.outerHTML = badge(latest.status);
+      const done = $('[data-action=done]');
+      if (done)
+        done.innerHTML =
+          latest.status === 'done'
+            ? icon(RotateCcw, 14) + '重新打开'
+            : icon(Check, 14) + '标记完成';
+    }
+    if (JSON.stringify(chats) !== JSON.stringify(data.chats)) {
+      chats = data.chats;
+      tree();
+      board();
+      if (!chat) inspector();
+      $('#status > span').textContent =
+        `${projects().length} 个项目 · ${chats.length} 个对话 · ${chats.filter((c) => c.status === 'running').length} 个执行中`;
+      $('#navigation [data-action=board] kbd').textContent = chats.filter(
+        (c) => c.status !== 'done',
+      ).length;
+      $('#navigation [data-action=inbox] kbd').textContent = chats.reduce(
+        (n, c) => n + (c.pending || 0),
+        0,
+      );
+    }
+    await loadQuestions(chat?.id || null, fileVersion);
+    if (modal.open && $('#inbox-list')) await loadQuestions(null, fileVersion, $('#inbox-list'));
+  } finally {
+    syncing = false;
+    if (resync) {
+      resync = false;
+      await syncTasks();
+    }
+  }
+}
+let revision = '';
+setInterval(async () => {
+  if (document.hidden || syncing) return;
+  try {
+    const current = JSON.stringify(await invoke('workspace_revision'));
+    if (current !== revision) {
+      await syncTasks();
+      revision = current;
+    }
+  } catch {
+    /* The next tick retries after a busy database. */
+  }
+}, 1600);
+function queueTask() {
+  const dirs = projects();
+  const active = filter || chat?.dir || homeDir || dirs[0];
+  const agent = agents.includes(lastAgent) ? lastAgent : agents[0] || lastAgent;
+  dialog(
+    '新任务',
+    `<form id="queue-task"><p>任务会保存在「待开始」。打开对话并发送消息后，Agent 才会执行。</p>
+    <label>任务名称<input id="task-title" required maxlength="80" placeholder="例如，修复登录超时"></label>
+    <label>所属项目<div class="row"><select id="task-project">${dirs.map((d) => `<option value="${esc(d)}" ${d === active ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select><button type="button" class="btn" id="task-folder">${icon(FolderOpen, 14)}浏览</button></div></label>
+    <label>执行工具<select id="task-agent">${Object.entries(names)
+      .map(
+        ([key, name]) =>
+          `<option value="${key}" ${key === agent ? 'selected' : ''}>${name}${agents.includes(key) ? '' : ' · ' + agentNote(key)}</option>`,
+      )
+      .join('')}</select></label>
+    <div class="row"><span class="danger" role="status"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary" type="submit">加入看板</button></div></form>`,
+  );
+  const form = $('#queue-task'),
+    project = $('#task-project');
+  $('#task-folder').onclick = async () => {
+    const dir = await pickProject();
+    if (dir) project.add(new Option(dir, dir, true, true));
+  };
+  $('#task-title').focus();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    try {
+      const dir = project.value,
+        agent = $('#task-agent').value,
+        title = $('#task-title').value.trim();
+      if (!title || !dir) throw Error('请填写任务名称并选择项目');
+      await invoke('create', { dir, agent, title, model: defaultModel(agent) });
+      if (filter) filter = dir;
+      folded.delete(dir);
+      query = '';
+      $('#search input').value = '';
+      modal.close();
+      await syncTasks();
+    } catch (error) {
+      form.querySelector('.danger').textContent = String(error);
+    } finally {
+      submit.disabled = false;
+    }
+  };
 }
 function newChat(p = lastAgent, initial = '') {
   lastAgent = p;
@@ -858,19 +1124,23 @@ function newChat(p = lastAgent, initial = '') {
  <p class="note">发送后，所选 CLI 可在此目录运行并加载项目配置。</p>`;
   if (!modal.open) modal.showModal();
   for (const b of modal.querySelectorAll('[data-tool]'))
-    b.onclick = () => newChat(b.dataset.tool, initial);
+    b.onclick = () =>
+      agents.includes(b.dataset.tool)
+        ? newChat(b.dataset.tool, initial)
+        : guard(settingsDialog)(b.dataset.tool);
   let creating = false;
   const choose = guard(async (dir) => {
     if (!dir) return;
+    if (!agents.includes(p)) return settingsDialog(p);
     if (creating) return;
     creating = true;
     folded.delete(dir);
     homeDir = dir;
-    const c = await invoke('create', { dir, agent: p, model: homeModels[p] || '' });
+    const c = await invoke('create', { dir, agent: p, model: defaultModel(p) });
     modal.close();
     query = '';
     if (initial === idea) idea = '';
-    if (filter) filter = dir;
+    if (!panel.hidden && filter) filter = dir;
     drafts.set(c.id, initial);
     await go(c.id);
   });
@@ -880,10 +1150,12 @@ function newChat(p = lastAgent, initial = '') {
   for (const b of modal.querySelectorAll('[data-dir]')) b.onclick = () => choose(b.dataset.dir);
 }
 function message(m) {
+  if (m.role === 'answer')
+    return `<details class="transfer"><summary>已补充用户回答</summary><pre>${esc(m.text)}</pre></details>`;
   if (m.role === 'handoff')
     return `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}交接给 ${names[m.agent]} · ${m.text.length} 字符</summary><pre>${esc(m.text)}</pre></details>`;
   if (m.role === 'error')
-    return `<div class="failure">${icon(TriangleAlert)}<span>${esc(m.text)}</span></div>`;
+    return `<div class="failure">${icon(TriangleAlert)}<span>${/\b50[234]\b/.test(m.text) ? '模型服务暂不可用，请检查服务商或稍后重试。 ' : ''}${esc(m.text)}</span><button class="link" data-action="settings" data-agent="${esc(m.agent)}">检查设置</button></div>`;
   return `<article class="${m.role}"><b>${m.role === 'user' ? '我' : logo(m.agent) + names[m.agent]}</b><div class="body">${m.role === 'user' ? esc(m.text) : md.render(m.text)}</div></article>`;
 }
 function conversation() {
@@ -892,6 +1164,7 @@ function conversation() {
   const selectedModel = c.models?.[c.agent] || '默认模型';
   const transfer = contexts.get(c.id) ?? handoff(c);
   const failed = c.messages.at(-1)?.role === 'error';
+  if (!c.messages.length && c.title !== '新对话' && !drafts.has(c.id)) drafts.set(c.id, c.title);
   view.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><span class="model-chip" title="当前模型">${logo(c.agent, 14)}<span>${esc(selectedModel)}</span></span><div class="grow"></div>${badge(c.status)}
  ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${button('options', Ellipsis, '对话选项')}` : ''}</div>
  <div id="scroll"><section id="messages">${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : `<div class="intro"><img src="terndock.png"><h2>今天想在 ${esc(base(c.dir))} 做什么？</h2><p>直接输入任务，或选择一个起点</p><div class="row">${['了解项目结构', '检查本地改动', '运行项目测试'].map((s) => `<button class="btn" data-action="suggest">${s}</button>`).join('')}</div></div>`}
@@ -900,8 +1173,9 @@ function conversation() {
  ${!running && transfer ? `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}发送时交接给 ${names[c.agent]} · <span id="count">${transfer.length}</span> 字符 · 查看或编辑</summary><textarea id="context" maxlength="12000">${esc(transfer)}</textarea><button class="link" data-action="clear">不携带交接内容</button></details>` : ''}
  <textarea id="prompt" placeholder="${running ? '可以先写下一条消息…' : '输入任务，Enter 发送，Shift + Enter 换行'}" rows="2">${esc(drafts.get(c.id) || '')}</textarea>
  <div class="row">${agentButton('agent', c.agent, running)}${modelButton('model', c.models?.[c.agent], running)}
- <small>${running ? '执行中' : !agents.includes(c.agent) ? '未检测到 CLI' : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>
+ <button class="ico agent-pref" title="配置当前 Agent" aria-label="配置当前 Agent" data-action="settings">${icon(Settings, 15)}</button><small>${running ? '执行中' : !agents.includes(c.agent) ? agentNote(c.agent) : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>
  ${running ? button('stop', Square, '停止执行', 'send stop') : button('send', ArrowUp, '发送', 'send')}</div></div></section></div>`;
+  addPromptMenu();
   const input = $('#prompt');
   input.oninput = () => {
     drafts.set(c.id, input.value);
@@ -927,6 +1201,7 @@ function conversation() {
     agentOptions(),
     c.agent,
     guard(async (value) => {
+      if (!agents.includes(value)) return settingsDialog(value);
       lastAgent = value;
       contexts.delete(c.id);
       await edit('agent', lastAgent, c.id);
@@ -958,9 +1233,14 @@ function paintLive() {
   if (follow) sc.scrollTop = sc.scrollHeight;
 }
 async function go(next) {
+  const oldScroll = $('#scroll');
+  const restoreScroll =
+    oldScroll && oldScroll.scrollHeight - oldScroll.scrollTop - oldScroll.clientHeight > 90;
+  if (chat && oldScroll) positions.set(chat.id, restoreScroll ? oldScroll.scrollTop : Infinity);
   const gen = ++generation;
   const data = await invoke('overview');
   if (gen !== generation) return;
+  if (gen === 1 && data.auto_update) checkLatestUpdate(data);
   chats = data.chats;
   agents = data.agents;
   agentStatus = data.agent_status || agentStatus;
@@ -975,9 +1255,10 @@ async function go(next) {
   const current = chats.find((c) => c.id === next);
   const detail = current ? await invoke('history', { id: next }) : null;
   if (gen !== generation) return;
+  if (next !== route && current && filter && !panel.hidden) filter = current.dir;
   if (next !== route || !detail) closePreview();
   chat = detail;
-  route = current ? next : next === 'board' ? 'board' : 'home';
+  route = current ? next : 'home';
   if (current && !tabs.includes(next)) tabs.push(next);
   if (current) {
     folded.delete(current.dir);
@@ -986,11 +1267,10 @@ async function go(next) {
   }
   chrome();
   view.className = chat ? 'chat' : '';
-  view.hidden = route === 'board';
-  $('#board-panel').hidden = route !== 'board';
-  if (chat && route !== 'board') conversation();
-  else if (route === 'board') board();
-  else home();
+  if (chat) {
+    conversation();
+    if (Number.isFinite(positions.get(chat.id))) $('#scroll').scrollTop = positions.get(chat.id);
+  } else home();
 }
 async function edit(field, value, id = route) {
   await invoke('change', { id, field, value });
@@ -999,6 +1279,7 @@ async function edit(field, value, id = route) {
     if (chat?.id === id) homeDir = '';
     tabs = tabs.filter((t) => t !== id);
     drafts.delete(id);
+    positions.delete(id);
     contexts.delete(id);
   }
   await go(route);
@@ -1034,7 +1315,7 @@ async function send() {
     notify(String(e));
   } finally {
     jobs.delete(id);
-    if (route === id || !chat) await go(route);
+    if (route === id) await go(route);
     else {
       const data = await invoke('overview');
       chats = data.chats;
@@ -1046,77 +1327,231 @@ function dialog(title, content) {
   modal.innerHTML = `<div class="row"><h2>${title}</h2><div class="grow"></div>${button('cancel', X, '关闭')}</div>${content}`;
   if (!modal.open) modal.showModal();
 }
-async function settingsDialog() {
+async function settingsDialog(preferred = chat?.agent || lastAgent) {
   const data = await invoke('settings_get');
-  const cfg = data.settings || {};
-  const providers = cfg.providers || {};
-  const statusById = new Map((agentStatus || []).map((item) => [item.id, item]));
-  const rows = Object.entries(names)
+  const cfg = data.settings;
+  const pages = { ...names, tools: '任务与插件', updates: '版本更新' };
+  const form = document.createElement('form');
+  form.id = 'settings-form';
+  const q = (s) => form.querySelector(s);
+  const label = (id) => (names[id] ? logo(id, 17) : icon(id === 'tools' ? Puzzle : Download, 16));
+  const providers = Object.entries(names)
     .map(([id, name]) => {
-      const value = providers[id] || {};
-      const found = statusById.get(id);
-      const statusText = found?.found ? '已找到' : '未找到';
-      const path = found?.path || 'PATH 中未找到可执行文件';
-      return `<section class="settings-provider ${found?.found ? 'is-found' : 'is-missing'}"><div class="row provider-heading"><div>${logo(id)}<span><b>${name}</b><small class="provider-status"><i></i>${statusText}</small></span></div><label class="switch"><input type="checkbox" data-provider-enabled="${id}" ${value.enabled !== false ? 'checked' : ''}><span></span>启用</label></div><div class="provider-path" title="${esc(path)}">${icon(found?.found ? Check : TriangleAlert, 13)}${esc(path)}</div><label>可执行文件或目录<input data-provider-executable="${id}" value="${esc(value.executable || '')}" placeholder="留空自动查找，也可填 .exe / .cmd / 目录"></label><label>默认模型<input data-provider-model="${id}" value="${esc(value.default_model || '')}" placeholder="留空使用 CLI 默认模型"></label></section>`;
+      const value = cfg.providers[id];
+      const state = agentStatus.find((x) => x.id === id);
+      const path = state?.path || '未找到 CLI，请选择本机可执行文件';
+      return `<section data-page="${id}" hidden>
+      <div class="pref-heading row">${logo(id, 26)}<h2>${name}</h2><div class="grow"></div><label class="pref-enable">启用<input type="checkbox" data-provider-enabled="${id}" ${value.enabled ? 'checked' : ''}></label></div>
+      <div class="probe-box"><div class="row"><span class="state" data-status-text="${id}"></span><div class="grow"></div><button type="button" class="btn" data-probe="${id}">${icon(RefreshCw, 13)}检测启动</button></div><code data-resolved="${id}">${esc(path)}</code></div>
+      <label class="pref-field" for="exe-${id}">CLI 路径</label>
+      <div class="row"><input id="exe-${id}" data-provider-executable="${id}" placeholder="自动查找，或填写文件、目录的绝对路径" value="${esc(value.executable)}"><button type="button" class="btn" data-browse="${id}">${icon(FolderOpen, 14)}浏览</button><button type="button" class="ico" data-auto="${id}" title="恢复自动查找">${icon(RotateCcw, 15)}</button></div>
+      <div class="pref-field row"><label for="default-${id}">默认模型</label><div class="grow"></div><button type="button" class="link" data-catalog="${id}">${icon(RefreshCw, 12)}刷新模型</button></div>
+      <input list="models-${id}" id="default-${id}" maxlength="160" data-provider-model="${id}" value="${esc(value.default_model)}" placeholder="跟随 CLI，也可填写自定义模型 ID"><datalist id="models-${id}"></datalist>
+      <div class="model-shortcuts" data-shortcuts="${id}"></div>
+      <p>默认模型用于新任务和首次切换。当前对话可在输入框下方单独切换。</p>
+      <p class="pref-note">检测启动只运行 --version，不验证账号或额度。${id === 'agy' ? '刷新模型会调用 agy models。' : '模型列表来自本机配置和常用选项。'}</p>
+    </section>`;
     })
     .join('');
-  const plugins =
-    (data.plugins || [])
-      .map(
-        (plugin) =>
-          `<label class="plugin-row"><input type="checkbox" data-plugin="${esc(plugin.id)}" ${plugin.enabled ? 'checked' : ''}><span>${icon(Puzzle, 15)}<b>${esc(plugin.name)}</b><small>${esc(plugin.version)} · ${esc(plugin.description || '无描述')}</small></span></label>`,
-      )
-      .join('') ||
-    '<div class="tree-hint">插件目录为空。可将包含 plugin.json 的插件文件夹放入应用数据目录的 plugins 文件夹。</div>';
-  dialog(
-    '设置',
-    `<form id="settings-form"><div class="settings-hero"><div class="settings-title">${icon(Settings, 20)}<span><h2>工作区设置</h2><p>管理原生 Agent、插件和更新。修改后点击保存立即生效。</p></span></div><div class="settings-summary"><span><b>${agents.length}</b> / 3 Agent 可用</span><span><b>${(data.plugins || []).length}</b> 个插件</span></div></div><h3>Agent 配置</h3><p class="settings-help">检测只验证可执行文件是否存在，不会启动 CLI，也不会读取账号或额度。</p>${rows}<h3>插件</h3><div id="settings-plugins">${plugins}</div><h3>更新</h3><label class="check-row"><input id="auto-update" type="checkbox" ${cfg.auto_update !== false ? 'checked' : ''}>启动时检查更新</label><label>更新仓库<input id="update-repo" value="${esc(cfg.update_repo || 'Xiao-Yang6666/TernDock')}" placeholder="组织/仓库"></label><label>更新通道<select id="update-channel"><option value="stable" ${cfg.update_channel !== 'beta' ? 'selected' : ''}>稳定版</option><option value="beta" ${cfg.update_channel === 'beta' ? 'selected' : ''}>测试版</option></select></label><div class="settings-actions"><span id="update-result" class="tree-hint"></span><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary">保存设置</button></div></form>`,
-  );
-  $('#settings-form').onsubmit = guard(async (event) => {
-    event.preventDefault();
-    await invoke('settings_save', {
-      autoUpdate: $('#auto-update').checked,
-      updateChannel: $('#update-channel').value,
-      updateRepo: $('#update-repo').value,
-    });
-    for (const id of Object.keys(names)) {
-      await invoke('settings_save', {
-        provider: id,
-        providerEnabled: $(`[data-provider-enabled="${id}"]`).checked,
-        providerExecutable: $(`[data-provider-executable="${id}"]`).value,
-        providerModel: $(`[data-provider-model="${id}"]`).value,
-      });
+  form.innerHTML = `<nav><h2>设置</h2><h3>Agent 配置</h3>${Object.entries(pages)
+    .map(
+      ([id, name]) =>
+        `${id === 'tools' ? '<h3>工作区</h3>' : ''}<button type="button" data-pref="${id}">${label(id)}${name}${names[id] ? `<i data-dot="${id}"></i>` : ''}</button>`,
+    )
+    .join('')}<div class="grow"></div><small>TernDock · ${version}</small></nav>
+    <div class="pref-main">${providers}
+    <section data-page="tools" hidden><h2>任务与插件</h2><label class="pref-enable">自动接入任务 MCP<input id="task-mcp" type="checkbox" ${cfg.task_mcp !== false ? 'checked' : ''}></label>
+    <p>Codex 和 Claude Code 可以更新当前任务、提出问题和读取回答。Antigravity 使用原生会话。此设置不会修改 CLI 的全局配置。</p>
+    <h3>本地插件</h3><code>${esc(data.plugin_root)}</code><p>快捷指令插件只向输入框插入草稿。其他类型仅显示清单，不执行命令。</p>
+    ${data.plugins.map((p) => `<label class="pref-enable">${esc(p.name)} · ${esc(p.version)}<input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
+    <section data-page="updates" hidden><h2>版本更新</h2><p>当前版本 ${version} · GitHub Releases</p><label class="pref-enable">启动时检查更新<input type="checkbox" id="auto-update" ${cfg.auto_update ? 'checked' : ''}></label><label class="pref-field" for="update-repo">更新仓库</label><input id="update-repo" value="${esc(cfg.update_repo)}"><label class="pref-field" for="update-channel">更新通道</label><select id="update-channel"><option value="stable">稳定版</option><option value="beta">含测试版</option></select><div class="pref-field row"><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><span id="update-result"></span></div></section></div>
+    <footer class="row"><span role="status" id="pref-result"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary" type="submit">${icon(Check, 15)}保存设置</button></footer>`;
+  modal.replaceChildren(form);
+  const feedback = q('#pref-result');
+  const show = (id) => {
+    for (const el of form.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== id;
+    for (const el of form.querySelectorAll('[data-pref]'))
+      el.classList.toggle('on', el.dataset.pref === id);
+    q('.pref-main').scrollTop = 0;
+  };
+  q('#update-channel').value = cfg.update_channel;
+  for (const b of form.querySelectorAll('[data-pref]')) b.onclick = () => show(b.dataset.pref);
+  const lists = structuredClone(modelLists);
+  for (const id of Object.keys(names)) {
+    const path = q('#exe-' + id),
+      enabled = q('[data-provider-enabled="' + id + '"]'),
+      model = q('#default-' + id);
+    const status = q('[data-status-text="' + id + '"]'),
+      info = q('[data-resolved="' + id + '"]'),
+      dot = q('[data-dot="' + id + '"]');
+    const initial = agentStatus.find((x) => x.id === id);
+    let epoch = 0;
+    const mark = (text, ok = false) => {
+      status.textContent = enabled.checked ? text : '已停用';
+      status.className = dot.className = !enabled.checked ? 'muted' : ok ? 'ok' : 'waiting';
+    };
+    const reset = () => {
+      epoch++;
+      const original = path.value.trim() === cfg.providers[id].executable;
+      info.textContent = original
+        ? initial?.path || '未找到 CLI，请选择可执行文件'
+        : path.value.trim() || '将从系统路径自动查找';
+      mark(
+        original ? (initial?.found ? '已定位 · 尚未测试' : '未找到 CLI') : '路径已修改 · 请检测',
+        original && initial?.found,
+      );
+    };
+    enabled.onchange = path.oninput = reset;
+    reset();
+    const renderModels = () => {
+      q('#models-' + id).innerHTML = lists[id]
+        .map((m) => `<option value="${esc(m)}"></option>`)
+        .join('');
+      const chips = q('[data-shortcuts="' + id + '"]');
+      chips.innerHTML = ['', ...lists[id]]
+        .map(
+          (m) =>
+            `<button type="button" title="${esc(m)}" class="${model.value === m ? 'on' : ''}">${esc(m || '跟随 CLI')}</button>`,
+        )
+        .join('');
+      for (const b of chips.children)
+        b.onclick = () => {
+          model.value = b.title;
+          renderModels();
+        };
+    };
+    model.oninput = renderModels;
+    renderModels();
+    q('[data-browse="' + id + '"]').onclick = async () => {
+      try {
+        const file = await open({
+          multiple: false,
+          directory: false,
+          title: '选择 ' + names[id] + ' CLI',
+        });
+        if (file) {
+          path.value = file;
+          reset();
+        }
+      } catch (e) {
+        feedback.textContent = String(e);
+      }
+    };
+    q('[data-auto="' + id + '"]').onclick = () => {
+      path.value = '';
+      reset();
+    };
+    for (const btn of [q('[data-probe="' + id + '"]'), q('[data-catalog="' + id + '"]')]) {
+      btn.onclick = async () => {
+        const token = ++epoch;
+        btn.disabled = true;
+        feedback.textContent = '';
+        const catalog = !!btn.dataset.catalog;
+        mark(catalog ? '正在读取模型…' : '正在检测…');
+        try {
+          const result =
+            catalog && id !== 'agy'
+              ? { models: await invoke('models', { provider: id }) }
+              : await invoke('probe_agent', { provider: id, executable: path.value, catalog });
+          if (token !== epoch) return;
+          if (result.path) info.textContent = result.path;
+          if (catalog) {
+            if (!result.models.length) throw Error('未发现模型目录，可以直接填写模型 ID');
+            lists[id] = result.models;
+            renderModels();
+            mark('已读取 ' + lists[id].length + ' 个模型', true);
+          } else mark('启动正常 · ' + result.version, true);
+        } catch (e) {
+          if (token === epoch) {
+            mark(catalog ? '读取失败' : '启动失败');
+            info.textContent = String(e);
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      };
     }
-    for (const input of document.querySelectorAll('[data-plugin]'))
-      await invoke('plugin_toggle', { id: input.dataset.plugin, enabled: input.checked });
-    modal.close();
-    await go(route);
-  });
+  }
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const save = q('[type=submit]');
+    save.disabled = true;
+    try {
+      const next = structuredClone(cfg);
+      next.auto_update = q('#auto-update').checked;
+      next.task_mcp = q('#task-mcp').checked;
+      next.update_channel = q('#update-channel').value;
+      next.update_repo = q('#update-repo').value.trim();
+      if (!/^[\w.-]+\/[\w.-]+$/.test(next.update_repo)) {
+        show('updates');
+        throw Error('请填写 组织/仓库');
+      }
+      next.enabled_plugins = [...form.querySelectorAll('[data-plugin]:checked')].map(
+        (el) => el.dataset.plugin,
+      );
+      for (const id of Object.keys(names)) {
+        const value = next.providers[id];
+        value.enabled = q('[data-provider-enabled="' + id + '"]').checked;
+        value.executable = q('#exe-' + id).value.trim();
+        value.default_model = q('#default-' + id).value.trim();
+        if (value.default_model && !/^(?!-)[A-Za-z0-9_.\/:@+\[\]-]+$/.test(value.default_model)) {
+          show(id);
+          throw Error('请检查默认模型 ID');
+        }
+      }
+      await invoke('settings_save', { settings: next });
+      for (const id of Object.keys(names)) {
+        if (cfg.providers[id].default_model !== next.providers[id].default_model)
+          delete homeModels[id];
+        modelLists[id] = lists[id];
+        if (id === 'agy') localStorage.setItem('agy-models', JSON.stringify(lists[id]));
+      }
+      modal.close();
+      await loadPlugins();
+      await go(route);
+      notify('设置已保存');
+    } catch (e) {
+      feedback.textContent = String(e);
+    } finally {
+      save.disabled = false;
+    }
+  };
+  show(names[preferred] ? preferred : 'codex');
+  if (!modal.open) modal.showModal();
 }
-async function checkLatestUpdate() {
+async function checkLatestUpdate(startup) {
   const result = $('#update-result');
-  if (!result) return;
-  result.textContent = '检查中…';
+  if (!startup && !result) return;
+  if (!startup) result.textContent = '检查中…';
   try {
-    const repo = $('#update-repo').value.trim();
+    const repo = startup?.repo ?? $('#update-repo').value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw Error('请填写 组织/仓库');
+    const beta = (startup?.channel ?? $('#update-channel').value) === 'beta';
     const encodedRepo = repo
       .split('/')
       .map((part) => encodeURIComponent(part))
       .join('/');
     const response = await fetch(
-      `https://api.github.com/repos/${encodedRepo}/releases/latest`,
+      `https://api.github.com/repos/${encodedRepo}/releases${beta ? '' : '/latest'}`,
       { headers: { Accept: 'application/vnd.github+json' } },
     );
+    if (response.status === 404) throw Error('未找到公开仓库或可用版本');
     if (!response.ok) throw Error('GitHub 暂时不可用');
-    const release = await response.json();
-    if (!release.tag_name) throw Error('没有找到发布版本');
+    const payload = await response.json();
+    const release = beta ? payload.find((r) => !r.draft) : payload;
+    if (!release?.tag_name) throw Error('没有找到发布版本');
     const current = String(version).replace(/^v/, '');
-    result.innerHTML =
-      release.tag_name.replace(/^v/, '') === current
-        ? '已是最新版本'
-        : `<a href="${esc(release.html_url)}" target="_blank">发现 ${esc(release.tag_name)}，打开发布页${icon(ExternalLink, 12)}</a>`;
+    const newer =
+      release.tag_name.replace(/^v/, '').localeCompare(current, 'en', { numeric: true }) > 0;
+    if (startup) {
+      if (newer) notify('发现 ' + release.tag_name + '，打开设置 → 版本更新查看');
+      return;
+    }
+    result.innerHTML = !newer
+      ? '已是最新版本'
+      : `<a href="https://github.com/${encodedRepo}/releases" target="_blank">发现 ${esc(release.tag_name)}，打开发布页${icon(ExternalLink, 12)}</a>`;
   } catch (error) {
-    result.textContent = String(error.message || error);
+    if (!startup) result.textContent = String(error.message || error);
   }
 }
 document.addEventListener(
@@ -1127,6 +1562,7 @@ document.addEventListener(
     const { action, id, agent } = b.dataset;
     switch (action) {
       case 'home':
+        closeBoard();
         query = '';
         await go(action);
         break;
@@ -1143,6 +1579,11 @@ document.addEventListener(
         notify('已更新工具状态');
         break;
       case 'chat':
+        if (modal.open) modal.close();
+        if (panel.contains(b)) {
+          closeBoard();
+          if (route === id) break;
+        }
         if (preview && route === id) {
           closePreview();
           break;
@@ -1159,6 +1600,7 @@ document.addEventListener(
         break;
       case 'new':
       case 'quick':
+        if (agent && !agents.includes(agent)) return settingsDialog(agent);
         newChat(agent || lastAgent, route === 'home' ? idea : '');
         break;
 
@@ -1238,19 +1680,23 @@ document.addEventListener(
         };
         break;
       case 'agents':
-        dialog(
-          '本机工具',
-          Object.entries(names)
-            .map(
-              ([p, n]) =>
-                `<div class="path">${logo(p)}${n}<div class="grow"></div>${agents.includes(p) ? '已检测到' : '未找到 ' + p}</div>`,
-            )
-            .join('') +
-            '<p>检测只检查可执行文件。首次使用请先在终端登录，修改 PATH 后重启 TernDock。</p>',
-        );
-        break;
       case 'settings':
-        await settingsDialog();
+        await settingsDialog(agent);
+        break;
+      case 'inbox':
+        dialog('待确认问题', '<div id="inbox-list">读取中…</div>');
+        await loadQuestions(null, fileVersion, $('#inbox-list'));
+        break;
+      case 'project-board':
+        filter = b.dataset.root;
+        boardVisibility(true);
+        board();
+        break;
+      case 'board-add':
+        queueTask();
+        break;
+      case 'board-stop':
+        await invoke('stop', { id });
         break;
       case 'update-check':
         await checkLatestUpdate();
@@ -1283,16 +1729,29 @@ document.addEventListener('submit', (event) => {
   event.preventDefault();
   guard(async () => {
     const input = form.querySelector('input');
+    if (!input.value.trim()) {
+      input.focus();
+      return;
+    }
     await invoke('answer_question', { id: form.dataset.question, answer: input.value });
-    await loadQuestions(chat?.id || null, fileVersion);
-    notify('已回答问题');
+    answerDrafts.delete(form.dataset.question);
+    await syncTasks();
+    notify('已回答。等待中的 Agent 会收到回答，超时后随下一条消息补发。');
   })();
 });
 document.addEventListener(
   'keydown',
   guard(async (e) => {
-    if (!modal.open && preview && e.key === 'Escape') closePreview();
+    if (!modal.open && !e.defaultPrevented && e.key === 'Escape') {
+      if (!panel.hidden) closeBoard();
+      else if (preview) closePreview();
+    }
     if (modal.open || !(e.ctrlKey || e.metaKey)) return;
+    if (e.key === ',') {
+      e.preventDefault();
+      await settingsDialog();
+      return;
+    }
     if (e.key.toLowerCase() === 'k') {
       e.preventDefault();
       toggle('left', true);
@@ -1314,6 +1773,7 @@ document.addEventListener(
   }),
 );
 guard(async () => {
+  await loadPlugins().catch(() => {});
   await go('home');
   // Model discovery is local and deferred so opening the workspace is instant.
   refreshConfiguredModels();

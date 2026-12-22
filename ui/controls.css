@@ -1,0 +1,401 @@
+body.with-board {
+  grid-template-rows: 40px minmax(0, 1fr) clamp(175px, 33vh, 390px) 26px;
+}
+#board-panel {
+  background: var(--chrome);
+  border-top: 1px solid #36404c;
+  overflow: hidden;
+  min-height: 0;
+}
+#board-panel .board {
+  height: 100%;
+  max-width: none;
+  display: grid;
+  grid-template-rows: 42px minmax(0, 1fr);
+  padding: 0 12px 10px;
+}
+.board-head {
+  gap: 10px;
+  min-width: 0;
+}
+.board-head > svg {
+  color: var(--accent);
+}
+.board-head h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.board-head .btn,
+.board-head .select {
+  height: 26px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.board-head .select {
+  max-width: 36vw;
+}
+.board-head .select span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#board-panel .columns {
+  margin: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-height: 0;
+  gap: 10px;
+}
+#board-panel .column {
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #11151b;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 0 5px 5px;
+}
+#board-panel h3 {
+  padding: 7px 6px;
+  font-size: 12px;
+}
+.lane {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.task-row {
+  position: relative;
+}
+#board-panel .card {
+  margin: 0 0 5px;
+  gap: 5px;
+  padding: 8px 10px;
+  background: #1c222b;
+  border-radius: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#board-panel .card strong {
+  font-size: 12px;
+  white-space: nowrap;
+  display: block;
+  text-overflow: ellipsis;
+  padding-right: 32px;
+}
+#board-panel .card .row {
+  flex-wrap: nowrap;
+  font-size: 11px;
+}
+.card .row small {
+  white-space: nowrap;
+}
+#board-panel .current .card {
+  border-color: #65dfbe68;
+  background: #192b2c;
+}
+#board-panel .card:hover {
+  background: #252d36;
+}
+.task-edit {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 24px;
+  height: 22px;
+  cursor: pointer;
+  border-radius: 5px;
+  color: #adbccc;
+  background: #ffffff08;
+}
+select.task-edit {
+  font-size: 0;
+}
+.task-row:has(select):after {
+  content: '⌄';
+  position: absolute;
+  right: 11px;
+  top: 2px;
+  color: #adbacd;
+  font-size: 17px;
+  pointer-events: none;
+}
+.task-edit option {
+  font: 13px 'Segoe UI';
+  background: var(--panel);
+  color: var(--text);
+}
+.task-edit:hover {
+  background: var(--soft);
+}
+.pending-link {
+  color: #efc178;
+  font-size: 12px;
+}
+#inbox-list {
+  max-height: 64vh;
+  overflow: auto;
+}
+#inbox-list .link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#inbox-list .question-card {
+  margin: 10px 0;
+}
+#modal:has(#settings-form) {
+  width: min(850px, 94vw);
+  height: min(586px, 92vh);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #171c24;
+}
+#settings-form {
+  display: grid;
+  height: 100%;
+  grid-template-columns: 192px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 62px;
+  font-size: 13px;
+}
+#settings-form nav {
+  background: #12171e;
+  border-right: 1px solid var(--stroke);
+  padding: 22px 12px;
+  display: flex;
+  flex-direction: column;
+  grid-row: 1/3;
+  overflow: auto;
+}
+#settings-form nav h2 {
+  font-size: 17px;
+  padding: 0 11px;
+}
+#settings-form h3 {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 25px 0 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+#settings-form nav h3,
+#settings-form nav small {
+  padding: 0 11px;
+}
+#settings-form nav button {
+  justify-content: flex-start;
+  padding: 0 12px;
+  min-height: 37px;
+  margin-bottom: 3px;
+  gap: 9px;
+}
+#settings-form nav button.on,
+.model-shortcuts .on {
+  background: var(--soft);
+  color: var(--accent);
+}
+#settings-form nav i {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+}
+#settings-form .muted {
+  color: #748091;
+}
+.pref-main {
+  min-height: 0;
+  overflow: auto;
+  padding: 27px 30px;
+}
+.pref-main h2 {
+  font-size: 19px;
+  letter-spacing: -0.2px;
+}
+.pref-heading {
+  gap: 11px;
+}
+.pref-enable {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  cursor: pointer;
+}
+.pref-main > section > label.pref-enable {
+  margin-top: 20px;
+}
+.pref-enable input {
+  appearance: none;
+  background: #454d5b;
+  width: 32px;
+  height: 18px;
+  border-radius: 99px;
+  padding: 3px;
+  margin: 0;
+  cursor: pointer;
+}
+.pref-enable input:before {
+  content: '';
+  display: block;
+  background: #fff;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.pref-enable input:checked {
+  background: var(--accent);
+}
+.pref-enable input:checked:before {
+  transform: translateX(14px);
+  background: #10352e;
+}
+.probe-box {
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  background: #11161d;
+  padding: 11px 14px 14px;
+  margin: 20px 0;
+}
+.probe-box .btn {
+  height: 27px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.pref-main code {
+  color: #a6b6c7;
+  font:
+    12px/1.55 Consolas,
+    monospace;
+  display: block;
+  margin-top: 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+#settings-form .pref-field {
+  display: flex;
+  margin: 18px 0 7px;
+  font-weight: 550;
+  align-items: center;
+}
+.pref-field .link {
+  font-size: 12px;
+  font-weight: 400;
+}
+.pref-main :is(input:not([type='checkbox']), select) {
+  width: 100%;
+  flex: 1;
+  user-select: text;
+  background: #10151c;
+  border: 1px solid #ffffff1c;
+  border-radius: 7px;
+  height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+#settings-form :is(input, select, button):focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.model-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+  max-height: 70px;
+  overflow: auto;
+}
+.model-shortcuts button {
+  font-size: 11.5px;
+  padding: 4px 9px;
+  background: #ffffff08;
+  border: 1px solid var(--stroke);
+  border-radius: 6px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.model-shortcuts button:hover {
+  color: var(--accent);
+  border-color: #65dfbe55;
+}
+.pref-main p {
+  font-size: 12px;
+  line-height: 1.65;
+  margin: 10px 0;
+}
+.pref-note {
+  border-top: 1px solid var(--stroke);
+  padding-top: 12px;
+}
+#settings-form footer {
+  border-top: 1px solid var(--stroke);
+  padding: 0 25px;
+  gap: 9px;
+  background: #161b22;
+}
+#settings-form footer .primary {
+  background: var(--accent);
+  color: #11382f;
+  border-radius: 7px;
+  font-weight: 600;
+}
+#pref-result {
+  color: #f5ad94;
+  font-size: 12px;
+  overflow: auto;
+  max-height: 54px;
+}
+#update-result a {
+  color: var(--accent);
+}
+.agent-pref {
+  flex: none;
+}
+.tree-entry .ico {
+  flex: none;
+}
+@media (max-height: 660px) {
+  .with-board .intro .row,
+  .with-board .intro img {
+    display: none;
+  }
+  .with-board .launch {
+    padding: 12px 0;
+  }
+}
+
+#queue-task label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 14px 0;
+}
+#queue-task input,
+#queue-task select {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--stroke);
+  color: var(--text);
+  width: 100%;
+  font-size: 13px;
+}
+#queue-task :focus-visible {
+  outline: 1px solid var(--accent);
+}
+#queue-task .danger {
+  font-size: 12px;
+}
+#queue-task > .row {
+  margin-top: 22px;
+}
+.task-row:has(select) select.task-edit {
+  color: transparent;
+}
+#board-panel .task-edit option {
+  color: var(--text);
+}
+#questions {
+  max-height: 30vh;
+  overflow: auto;
+}

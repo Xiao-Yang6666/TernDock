@@ -49,6 +49,9 @@ try {
       },
       async invoke(cmd, arg = {}) {
         const c = chats.find((c) => c.id === arg.id);
+        if (cmd === 'workspace_revision') return [1, 1];
+        if (cmd === 'questions') return [];
+        if (cmd === 'probe_agent') return { version: '2.1.0', path: 'C:/test/claude.exe' };
         if (cmd === 'codex_models') return ['gpt-6.3-astra', 'gpt-6.2-sol'];
         if (cmd === 'settings_get')
           return {
@@ -83,14 +86,23 @@ try {
               : 'fn main() {\n    println!("Hello");\n}',
           };
         if (cmd === 'overview')
-          return structuredClone({ chats, agents: ['codex', 'claude', 'agy'] });
+          return structuredClone({
+            chats,
+            agents: ['codex', 'claude', 'agy'],
+            agent_status: ['codex', 'claude', 'agy'].map((id) => ({
+              id,
+              found: true,
+              enabled: true,
+              path: 'C:/test/' + id + '.exe',
+            })),
+          });
         if (cmd === 'plugin:dialog|open') return 'E:\\Dev\\TernTTY';
         if (cmd === 'create') {
           const chat = {
             ...arg,
             id: String(++seq),
             status: 'todo',
-            title: '新对话',
+            title: arg.title || '新对话',
             updated: Date.now(),
             models: { [arg.agent]: arg.model },
             sessions: {},
@@ -153,6 +165,10 @@ try {
   await click('[data-action=settings]');
   await page.waitForSelector('#settings-form');
   assert.match(await page.locator('#settings-form').innerText(), /AGENT 配置/);
+  await click('[data-pref=claude]');
+  await click('[data-probe=claude]');
+  await page.waitForSelector('[data-status-text=claude]:has-text("启动正常")');
+  await shot('settings');
   await click('[data-action=cancel]');
   await click('#home-agent');
   await page.keyboard.press('ArrowDown');
@@ -172,6 +188,29 @@ try {
   await page.waitForSelector('#preview .source');
   assert.match(await page.innerText('#reader'), /fn main/);
   await shot('preview');
+  await page.fill('#prompt', '保留草稿');
+  await page.evaluate(() => {
+    window.savedPrompt = document.querySelector('#prompt');
+  });
+  await click('#navigation [data-action=board]');
+  await page.waitForSelector('#board-panel .card');
+  assert.ok(await page.isVisible('#preview .source'));
+  assert.equal(
+    await page.evaluate(
+      () =>
+        document.querySelector('#workspace').getBoundingClientRect().bottom <=
+        document.querySelector('#board-panel').getBoundingClientRect().top,
+    ),
+    true,
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#board-panel', { state: 'hidden' });
+  assert.equal(
+    await page.evaluate(() => window.savedPrompt === document.querySelector('#prompt')),
+    true,
+  );
+  assert.equal(await page.inputValue('#prompt'), '保留草稿');
+  await page.fill('#prompt', '');
   await click('.file-row:has-text("README.md")');
   await page.waitForSelector('#reader h1');
   assert.equal(await page.locator('#reader img').count(), 0);
@@ -267,7 +306,7 @@ try {
   await click('.send');
   await page.waitForSelector('.stop');
   await click('[data-action=board]');
-  assert.equal(await page.locator('#view').isVisible(), false);
+  assert.equal(await page.locator('#view').isVisible(), true);
   assert.equal(await page.locator('#board-panel').isVisible(), true);
   await click('[data-status=running] .card');
   assert.equal(await page.locator('#board-panel').isVisible(), false);
@@ -318,6 +357,18 @@ try {
   await shot('workspace');
   await click('#model');
   await shot('model');
+  await page.keyboard.press('Escape');
+  await page.fill('#prompt', '先别发送');
+  await click('[data-action=project-board]');
+  await click('[data-action=board-add]');
+  await page.fill('#task-title', '明天整理日志');
+  await click('#queue-task [type=submit]');
+  await page.waitForSelector('.column[data-status=todo] .card:has-text("明天整理日志")');
+  assert.equal(await page.inputValue('#prompt'), '先别发送');
+  await click('.card:has-text("明天整理日志")');
+  await page.waitForSelector('.name:has-text("明天整理日志")');
+  assert.equal(await page.inputValue('#prompt'), '明天整理日志');
+  assert.equal(await page.locator('.assistant').count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');
 } finally {

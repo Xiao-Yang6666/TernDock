@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 const root = mkdtempSync(resolve('target/smoke/db-'));
 mkdirSync(resolve(root, 'project/src'), { recursive: true });
 writeFileSync(resolve(root, 'project/src/main.rs'), 'fn main() {}');
+writeFileSync(resolve(root, 'settings.json'), JSON.stringify({ auto_update: false }));
 const gitDir = dirname(
   execFileSync('where.exe', ['git.exe'], { encoding: 'utf8' }).split(/\r?\n/)[0],
 );
@@ -68,6 +69,9 @@ async function launch(check) {
     page.on('pageerror', (e) => console.error(e.message));
     await page.waitForSelector('.launch');
     try {
+      const second = spawn(resolve('target/debug/terndock.exe'), [], { env, windowsHide: true });
+      const [exit] = await once(second, 'exit');
+      assert.equal(exit, 0);
       await check(page);
     } catch (e) {
       console.log((await page.locator('body').innerText()).slice(-1000));
@@ -91,6 +95,21 @@ await launch(async (page) => {
   );
   await page.click('[data-action=refresh]');
   await page.click('.leaf');
+  await page.click('.agent-pref');
+  await page.click('[data-pref=claude]');
+  await page.fill('#exe-claude', resolve(root, 'nonexistent.exe'));
+  await page.click('#settings-form [type=submit]');
+  await page.waitForSelector('#pref-result:has-text("路径无效")');
+  await page.click('[data-auto=claude]');
+  await page.fill('#default-claude', 'opus');
+  await page.click('[data-pref=tools]');
+  await page.check('[data-plugin=review-prompts]');
+  await page.click('#settings-form [type=submit]');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  await page.click('#prompts');
+  await page.click('#prompts-options [role=option]:first-child');
+  assert.match(await page.inputValue('#prompt'), /检查当前改动/);
+  await page.fill('#prompt', '');
   await page.click('#files .folder-row');
   await page.click('#files .file-row:has-text("main.rs")');
   await page.waitForSelector('#reader .source');
@@ -120,6 +139,7 @@ await launch(async (page) => {
       await page.click('#agent-options [data-value="' + tool + '"]');
     }
     if (tool) await page.waitForSelector('.composer .transfer');
+    if (tool === 'claude') await page.waitForSelector('#model:has-text("opus")');
     if (tool === 'claude' || tool === 'agy') {
       const model = tool === 'claude' ? 'opus' : 'gemini-4-neon-high';
       await page.click('#model');
@@ -149,11 +169,53 @@ await launch(async (page) => {
   await delay(200);
   await page.click('.stop');
   await page.waitForSelector('.failure');
-  await page.click('[data-action=done]');
+  const id = await page.locator('.leaf').first().getAttribute('data-id');
+  const bridge = spawn(
+    resolve('target/debug/terndock.exe'),
+    ['--mcp', resolve(root, 'workspace.sqlite'), id],
+    { windowsHide: true },
+  );
+  const ask = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'tools/call',
+    id: 1,
+    params: { name: 'terndock_ask_question', arguments: { question: '是否继续？' } },
+  });
+  const update = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'tools/call',
+    id: 2,
+    params: { name: 'terndock_update_task', arguments: { status: 'done' } },
+  });
+  let output = '';
+  bridge.stdout.on('data', (chunk) => (output += chunk));
+  const closed = once(bridge, 'close');
+  bridge.stdin.end(ask + '\n' + update + '\n');
+  try {
+    await page.click('#navigation [data-action=inbox]');
+    await page.waitForSelector('#inbox-list .question-form');
+    await page.fill('#inbox-list .question-form input', '继续');
+    await page.click('#inbox-list .question-form button');
+    await page.waitForSelector('#inbox-list .question-answer');
+    await page.keyboard.press('Escape');
+    await closed;
+    assert.match(output, /继续/);
+    assert.doesNotMatch(output, /"isError":true/);
+  } finally {
+    if (bridge.exitCode === null) bridge.kill();
+  }
+
   await page.waitForSelector('.contextbar .done');
+  await page.click('#navigation [data-action=board]');
+  await page.click('[data-action=board-add]');
+  await page.fill('#task-title', '桌面待办');
+  await page.click('#queue-task [type=submit]');
+  await page.waitForSelector('.column[data-status=todo] .card:has-text("桌面待办")');
+  assert.equal(await page.locator('.assistant').count(), 6);
 });
 await launch(async (page) => {
   await page.locator('#navigation [data-action=board]').click();
+  await page.waitForSelector('[data-status=todo] .card:has-text("桌面待办")');
   await page.click('[data-status=done] .card');
   await page.waitForSelector('.assistant .body:has-text("AGY_OK")');
   assert.equal(await page.locator('.assistant').count(), 6);

@@ -1,8 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod mcp;
 mod provider;
 mod settings;
 mod workspace;
-mod mcp;
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,7 @@ impl Chat {
     }
     fn save(&mut self, db: &Connection) -> Result<()> {
         self.updated = now();
-        db.execute("INSERT OR REPLACE INTO chats(id,title,dir,agent,status,updated,data) VALUES(?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO chats(id,title,dir,agent,status,updated,data) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,dir=excluded.dir,agent=excluded.agent,status=excluded.status,updated=excluded.updated,data=excluded.data",
             params![self.id,self.title,self.dir,self.agent,self.status,self.updated,serde_json::to_string(&self).map_err(err)?]).map_err(err)?;
         Ok(())
     }
@@ -119,13 +119,15 @@ struct Dock {
     app_data_dir: PathBuf,
 }
 impl Dock {
+    #[cfg(test)]
     fn init(db: Connection) -> Result<Self> {
         Self::init_with_settings(db, None)
     }
     fn init_with_settings(db: Connection, settings_path: Option<PathBuf>) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY,title TEXT,dir TEXT,agent TEXT,status TEXT,updated INTEGER,data TEXT);
-        CREATE INDEX IF NOT EXISTS recent ON chats(updated DESC);
-        CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL, updated INTEGER NOT NULL);").map_err(err)?;
+        CREATE INDEX IF NOT EXISTS recent ON chats(updated DESC);").map_err(err)?;
+        mcp::init(&db)?;
+        db.execute_batch("DELETE FROM task_outcome;").map_err(err)?;
         let dock = Self {
             db,
             stops: HashMap::new(),
@@ -165,7 +167,11 @@ impl Dock {
     fn load(&self, id: &str) -> Result<Chat> {
         let data: String = self
             .db
-            .query_row("SELECT data FROM chats WHERE id=?", [id], |r| r.get(0))
+            .query_row(
+                "SELECT json_set(data,'$.status',status,'$.updated',updated) FROM chats WHERE id=?",
+                [id],
+                |r| r.get(0),
+            )
             .map_err(err)?;
         serde_json::from_str(&data).map_err(err)
     }
@@ -245,51 +251,49 @@ async fn codex_models() -> Vec<String> {
         .unwrap_or_default()
 }
 #[tauri::command]
+fn workspace_revision(state: State<Store>) -> Result<(u64, u64)> {
+    let dock = state.lock().map_err(err)?;
+    let version = dock
+        .db
+        .query_row("PRAGMA data_version", [], |r| r.get(0))
+        .map_err(err)?;
+    Ok((version, dock.db.total_changes()))
+}
+#[tauri::command]
 fn overview(state: State<Store>) -> Result<Value> {
     let dock = state.lock().map_err(err)?;
     let mut stmt = dock
         .db
-        .prepare("SELECT id,title,dir,agent,status,updated FROM chats ORDER BY updated DESC")
+        .prepare("SELECT id,title,dir,agent,status,updated,(SELECT count(*) FROM questions WHERE chat_id=chats.id AND status='open') FROM chats ORDER BY updated DESC")
         .map_err(err)?;
     let rows=stmt.query_map([],|r|Ok(json!({
         "id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"dir":r.get::<_,String>(2)?,
-        "agent":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"updated":r.get::<_,u64>(5)?
+        "agent":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"updated":r.get::<_,u64>(5)?,"pending":r.get::<_,u64>(6)?
     }))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
-    let agents: Vec<_> = provider::PROVIDERS
-        .into_iter()
-        .filter(|p| {
-            dock.settings
-                .providers
-                .get(*p)
-                .is_none_or(|config| config.enabled)
-        })
-        .filter(|p| provider::executable(p).is_some())
-        .collect();
     let agent_status: Vec<_> = provider::PROVIDERS
-        .into_iter()
-        .map(provider::status)
-        .collect();
-    Ok(json!({"chats":rows,"agents":agents,"agent_status":agent_status}))
-}
-
-#[tauri::command]
-fn agent_status(state: State<Store>) -> Result<Vec<Value>> {
-    let dock = state.lock().map_err(err)?;
-    Ok(provider::PROVIDERS
         .into_iter()
         .map(|name| {
             let mut value = provider::status(name);
-            let enabled = dock
-                .settings
-                .providers
-                .get(name)
-                .is_none_or(|config| config.enabled);
-            if let Value::Object(ref mut object) = value {
-                object.insert("enabled".into(), Value::Bool(enabled));
-            }
+            let cfg = &dock.settings.providers[name];
+            value["enabled"] = json!(cfg.enabled);
+            value["default_model"] = json!(cfg.default_model);
             value
         })
-        .collect())
+        .collect();
+    let agents: Vec<_> = agent_status
+        .iter()
+        .filter(|v| v["enabled"] == true && v["found"] == true)
+        .map(|v| &v["id"])
+        .collect();
+    Ok(
+        json!({"chats":rows,"agents":agents,"agent_status":agent_status,"auto_update":dock.settings.auto_update,"repo":dock.settings.update_repo,"channel":dock.settings.update_channel}),
+    )
+}
+
+#[tauri::command]
+async fn probe_agent(provider: String, executable: String, catalog: bool) -> Result<Value> {
+    check_agent(&provider)?;
+    provider::probe(&provider, &executable, catalog).await
 }
 
 #[tauri::command]
@@ -307,99 +311,69 @@ fn refresh_agents() {
     provider::refresh_executables();
 }
 
-fn persist_settings(dock: &mut Dock) -> Result<()> {
-    if let Some(path) = &dock.settings_path {
-        settings::save(path, &dock.settings)?;
-    }
-    provider::set_executable_overrides(
-        dock.settings
-            .providers
-            .iter()
-            .map(|(name, config)| (name.clone(), config.executable.clone())),
-    );
-    Ok(())
-}
-
 #[tauri::command]
 fn settings_get(state: State<Store>) -> Result<Value> {
     let dock = state.lock().map_err(err)?;
     let root = settings::plugin_root(&dock.settings, &dock.app_data_dir);
     Ok(
-        json!({"settings": settings::as_value(&dock.settings), "plugins": settings::scan_plugins(&root, &dock.settings.enabled_plugins)}),
+        json!({"settings":settings::as_value(&dock.settings),"plugin_root":root,"plugins":settings::scan_plugins(&root,&dock.settings.enabled_plugins)}),
     )
 }
 
 #[tauri::command]
-fn settings_save(
-    state: State<Store>,
-    auto_update: Option<bool>,
-    update_channel: Option<String>,
-    update_repo: Option<String>,
-    plugin_dir: Option<String>,
-    provider: Option<String>,
-    provider_enabled: Option<bool>,
-    provider_executable: Option<String>,
-    provider_model: Option<String>,
-) -> Result<Value> {
+fn settings_save(state: State<Store>, mut settings: settings::AppSettings) -> Result<()> {
+    settings.normalize();
+    for (name, cfg) in &mut settings.providers {
+        check_agent(name)?;
+        cfg.default_model = cfg.default_model.trim().to_owned();
+        cfg.executable = cfg.executable.trim().trim_matches('"').to_owned();
+        if !cfg.default_model.is_empty() && !provider::valid_model(&cfg.default_model) {
+            return Err(format!("{name} 的默认模型 ID 无效"));
+        }
+        if cfg.enabled
+            && !cfg.executable.is_empty()
+            && provider::resolve(name, &cfg.executable).is_none()
+        {
+            return Err(format!("{name} 路径无效，请重新选择或清空后自动查找"));
+        }
+    }
     let mut dock = state.lock().map_err(err)?;
-    if let Some(value) = auto_update {
-        dock.settings.auto_update = value;
-    }
-    if let Some(value) = update_channel {
-        dock.settings.update_channel = value;
-    }
-    if let Some(value) = update_repo {
-        dock.settings.update_repo = value;
-    }
-    if let Some(value) = plugin_dir {
-        dock.settings.plugin_dir = value;
-    }
-    if let Some(name) = provider {
-        if !provider::PROVIDERS.contains(&name.as_str()) {
-            return Err("未知执行端".into());
-        }
-        let config = dock.settings.providers.entry(name).or_default();
-        if let Some(value) = provider_enabled {
-            config.enabled = value;
-        }
-        if let Some(value) = provider_executable {
-            config.executable = value;
-        }
-        if let Some(value) = provider_model {
-            config.default_model = value;
+    let changed: Vec<_> = provider::PROVIDERS
+        .into_iter()
+        .filter(|p| {
+            dock.settings.task_mcp != settings.task_mcp
+                || dock.settings.providers[*p].enabled != settings.providers[*p].enabled
+                || dock.settings.providers[*p].executable != settings.providers[*p].executable
+        })
+        .collect();
+    for id in dock.stops.keys() {
+        if changed.contains(&dock.load(id)?.agent.as_str()) {
+            return Err("该 Agent 正在执行，请在结束后更改路径、启停或 MCP 设置".into());
         }
     }
-    dock.settings.normalize();
-    persist_settings(&mut dock)?;
-    Ok(settings::as_value(&dock.settings))
+    if let Some(path) = &dock.settings_path {
+        settings::save(path, &settings)?;
+    }
+    dock.processes
+        .retain(|key, _| !changed.contains(&key.split('\0').nth(1).unwrap_or_default()));
+    provider::set_executable_overrides(
+        settings
+            .providers
+            .iter()
+            .map(|(name, cfg)| (name.clone(), cfg.executable.clone())),
+    );
+    dock.settings = settings;
+    Ok(())
 }
-
-#[tauri::command]
-fn plugin_toggle(
-    state: State<Store>,
-    id: String,
-    enabled: bool,
-) -> Result<Vec<settings::PluginManifest>> {
-    let mut dock = state.lock().map_err(err)?;
-    if !settings::scan_plugins(
-        &settings::plugin_root(&dock.settings, &dock.app_data_dir),
-        &dock.settings.enabled_plugins,
-    )
-    .iter()
-    .any(|plugin| plugin.id == id)
-    {
-        return Err("找不到插件清单".into());
+fn ensure_agent(dock: &Dock, agent: &str) -> Result<()> {
+    check_agent(agent)?;
+    if !dock.settings.providers[agent].enabled {
+        return Err(format!("{agent} 已停用，请在 Agent 设置中启用"));
     }
-    dock.settings.enabled_plugins.retain(|value| value != &id);
-    if enabled {
-        dock.settings.enabled_plugins.push(id);
+    if provider::executable(agent).is_none() {
+        return Err(format!("未找到 {agent}，请在 Agent 设置中检查路径"));
     }
-    dock.settings.normalize();
-    persist_settings(&mut dock)?;
-    Ok(settings::scan_plugins(
-        &settings::plugin_root(&dock.settings, &dock.app_data_dir),
-        &dock.settings.enabled_plugins,
-    ))
+    Ok(())
 }
 fn check_agent(agent: &str) -> Result<()> {
     if !provider::PROVIDERS.contains(&agent) {
@@ -408,23 +382,34 @@ fn check_agent(agent: &str) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-fn create(state: State<Store>, dir: String, agent: String, model: Option<String>) -> Result<Chat> {
+fn create(
+    state: State<Store>,
+    dir: String,
+    agent: String,
+    model: Option<String>,
+    title: Option<String>,
+) -> Result<Chat> {
     check_agent(&agent)?;
     let path = std::path::Path::new(&dir);
     if !path.is_absolute() || !path.is_dir() {
         return Err("请选择有效的项目文件夹".into());
     }
+    let dock = state.lock().map_err(err)?;
     let mut chat = Chat::new(dir, agent);
-    let selected_model = model.filter(|value| !value.trim().is_empty()).or_else(|| {
-        state.lock().ok().and_then(|dock| {
-            dock.settings
-                .providers
-                .get(&chat.agent)
-                .map(|config| config.default_model.clone())
-        })
-    });
-    chat.set_model(selected_model.as_deref().unwrap_or_default())?;
-    chat.save(&state.lock().map_err(err)?.db)?;
+    if let Some(title) = title {
+        if title.trim().is_empty() || title.chars().count() > 80 {
+            return Err("请输入 1 到 80 个字符的任务名称".into());
+        }
+        chat.title = title.trim().to_string();
+    } else {
+        ensure_agent(&dock, &chat.agent)?;
+    }
+    chat.set_model(
+        model
+            .as_deref()
+            .unwrap_or(&dock.settings.providers[&chat.agent].default_model),
+    )?;
+    chat.save(&dock.db)?;
     Ok(chat)
 }
 #[tauri::command]
@@ -437,12 +422,23 @@ fn change(state: State<Store>, id: String, field: String, value: String) -> Resu
     let mut chat = dock.idle(&id)?;
     match field.as_str() {
         "title" if !value.trim().is_empty() => chat.title = value.trim().chars().take(80).collect(),
-        "status" if ["todo", "waiting", "done"].contains(&value.as_str()) => chat.status = value,
+        "status" if ["todo", "waiting", "done"].contains(&value.as_str()) => {
+            if value != "waiting" && mcp::has_open(&dock.db, &id)? {
+                return Err("请先处理待确认问题".into());
+            }
+            chat.status = value;
+        }
         "agent" => {
-            check_agent(&value)?;
+            ensure_agent(&dock, &value)?;
+            let first = !chat.models.contains_key(&value)
+                && !chat.sessions.contains_key(&value)
+                && !chat.messages.iter().any(|m| m.agent == value);
             dock.processes
                 .retain(|key, _| !key.starts_with(&(id.clone() + "\0")));
             chat.agent = value;
+            if first {
+                chat.set_model(&dock.settings.providers[&chat.agent].default_model)?;
+            }
         }
         "model" => {
             dock.processes
@@ -478,34 +474,12 @@ fn stop(state: State<Store>, id: String) -> Result<()> {
 #[tauri::command]
 fn questions(state: State<Store>, chat_id: Option<String>) -> Result<Vec<Value>> {
     let dock = state.lock().map_err(err)?;
-    let mut stmt = dock
-        .db
-        .prepare("SELECT id,chat_id,question,answer,status,created,updated FROM questions WHERE (?1 IS NULL OR chat_id=?1) ORDER BY updated DESC")
-        .map_err(err)?;
-    stmt.query_map([chat_id], |row| {
-        Ok(json!({"id":row.get::<_,String>(0)?,"chat_id":row.get::<_,String>(1)?,"question":row.get::<_,String>(2)?,"answer":row.get::<_,String>(3)?,"status":row.get::<_,String>(4)?,"created":row.get::<_,u64>(5)?,"updated":row.get::<_,u64>(6)?}))
-    })
-    .map_err(err)?
-    .collect::<rusqlite::Result<Vec<_>>>()
-    .map_err(err)
+    mcp::questions(&dock.db, chat_id.as_deref())
 }
-
-#[tauri::command]
-fn create_question(state: State<Store>, chat_id: String, question: String) -> Result<Value> {
-    if question.trim().is_empty() { return Err("问题不能为空".into()); }
-    let dock = state.lock().map_err(err)?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let time = now();
-    dock.db.execute("INSERT INTO questions(id,chat_id,question,created,updated) VALUES(?,?,?,?,?)", params![id, chat_id, question.trim(), time, time]).map_err(err)?;
-    Ok(json!({"id":id,"status":"open"}))
-}
-
 #[tauri::command]
 fn answer_question(state: State<Store>, id: String, answer: String) -> Result<()> {
     let dock = state.lock().map_err(err)?;
-    let changed = dock.db.execute("UPDATE questions SET answer=?,status='answered',updated=? WHERE id=?", params![answer.trim(), now(), id]).map_err(err)?;
-    if changed == 0 { return Err("找不到这个问题".into()); }
-    Ok(())
+    mcp::answer(&dock.db, &id, &answer)
 }
 #[tauri::command]
 async fn send(
@@ -519,9 +493,18 @@ async fn send(
         return Err("消息为空或交接内容过长".into());
     }
     let (cancel, mut signal) = oneshot::channel();
-    let mut chat = {
+    let (mut chat, bridge, answers) = {
         let mut dock = state.lock().map_err(err)?;
         let mut chat = dock.idle(&id)?;
+        ensure_agent(&dock, &chat.agent)?;
+        if !std::path::Path::new(&chat.dir).is_dir() {
+            return Err("项目目录已移动或不可用，请重新打开项目".into());
+        }
+        let bridge = mcp::Bridge {
+            db: dock.app_data_dir.join("workspace.sqlite"),
+            chat: id.clone(),
+            enabled: dock.settings.task_mcp,
+        };
         if chat.messages.is_empty() && chat.title == "新对话" {
             chat.title = text
                 .split_whitespace()
@@ -534,11 +517,15 @@ async fn send(
         if !context.trim().is_empty() {
             chat.push("handoff", context.clone());
         }
+        let answers = mcp::undelivered(&dock.db, &id)?;
+        for (_, entry) in &answers {
+            chat.push("answer", entry.clone());
+        }
         chat.push("user", text.clone());
         chat.status = "running".into();
         chat.save(&dock.db)?;
         dock.stops.insert(id.clone(), Some(cancel));
-        chat
+        (chat, bridge, answers)
     };
     let _ = events.send(json!({"activity":"正在启动","text":""}));
     let prompt = if context.trim().is_empty() {
@@ -547,6 +534,16 @@ async fn send(
         format!(
             "以下是本任务的历史记录，仅供参考。以当前工作区和最新要求为准。\n<previous>\n{context}\n</previous>\n当前请求：\n{text}"
         )
+    };
+    let prompt = if answers.is_empty() {
+        prompt
+    } else {
+        let body = answers
+            .iter()
+            .map(|(_, answer)| answer.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("此前待确认问题的回答：\n{body}\n\n{prompt}")
     };
     let session = chat.sessions.get(&chat.agent).map(|s| s.id.as_str());
     let model = chat.models.get(&chat.agent).map(String::as_str);
@@ -558,10 +555,13 @@ async fn send(
             .processes
             .get(&process_key)
             .cloned();
-        if let Some(process) = existing {
+        if let Some(process) = existing
+            && provider::alive(&process).await
+        {
             (Some(process), None)
         } else {
-            match provider::start_persistent(&chat.agent, &chat.dir, session, model).await {
+            match provider::start_persistent(&chat.agent, &chat.dir, session, model, &bridge).await
+            {
                 Ok(process) => {
                     state
                         .lock()
@@ -576,7 +576,6 @@ async fn send(
     } else {
         (None, None)
     };
-    let persistent_mode = persistent.is_some();
     let mut partial = String::new();
     let result = if let Some(message) = startup_error {
         Err(message)
@@ -591,7 +590,7 @@ async fn send(
           } else {
             tokio::select! {
                 _=&mut signal=>Err("已停止。已产生的文件变更仍在工作区。".to_owned()),
-                response=provider::execute(&chat.agent,&chat.dir,session,model,&prompt,|answer,activity|{
+                response=provider::execute(&chat.agent,&chat.dir,session,model,&prompt,&bridge,|answer,activity|{
                     partial=answer.to_string();
                     let _=events.send(json!({"activity":activity,"text":answer}));
                 })=>response
@@ -599,6 +598,7 @@ async fn send(
           }
         }.await
     };
+    let success = result.as_ref().is_ok_and(|out| out.error.is_none());
     chat.status = "waiting".into();
     match result {
         Ok(out) => {
@@ -621,10 +621,6 @@ async fn send(
             }
         }
         Err(msg) => {
-            if persistent_mode {
-                let mut dock = state.lock().map_err(err)?;
-                dock.processes.remove(&process_key);
-            }
             if !partial.is_empty() {
                 chat.push("assistant", partial)
             }
@@ -633,7 +629,28 @@ async fn send(
     }
     let mut dock = state.lock().map_err(err)?;
     dock.stops.remove(&id);
-    chat.save(&dock.db)?;
+    if !success {
+        dock.processes.remove(&process_key);
+    }
+    let tx = dock
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    if success
+        && !mcp::has_open(&tx, &id)?
+        && let Some(outcome) = mcp::outcome(&tx, &id)?
+    {
+        chat.status = outcome;
+    }
+    tx.execute("DELETE FROM task_outcome WHERE chat_id=?", [&id])
+        .map_err(err)?;
+    if success {
+        for (question, _) in answers {
+            mcp::delivered(&tx, &question)?;
+        }
+    }
+    chat.save(&tx)?;
+    tx.commit().map_err(err)?;
     Ok(chat)
 }
 
@@ -644,7 +661,9 @@ fn main() {
             eprintln!("用法：TernDock --mcp <workspace.sqlite>");
             std::process::exit(2);
         };
-        if let Err(message) = mcp::run_stdio(std::path::Path::new(path)) {
+        if let Err(message) =
+            mcp::run_stdio(std::path::Path::new(path), args.get(3).map(String::as_str))
+        {
             eprintln!("MCP 启动失败：{message}");
             std::process::exit(1);
         }
@@ -659,10 +678,42 @@ fn main() {
                 .map(std::path::PathBuf::from)
                 .unwrap_or(dir);
             std::fs::create_dir_all(&dir)?;
-            let lock = std::fs::File::create(dir.join("workspace.lock"))?;
-            lock.try_lock()
-                .map_err(|_| std::io::Error::other("此工作空间已在其他窗口打开"))?;
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join("workspace.lock"))?;
+            let wake = dir.join("activate.window");
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::fs::write(&wake, b"activate")?;
+                    std::process::exit(0);
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    if wake.exists()
+                        && std::fs::remove_file(&wake).is_ok()
+                        && let Some(window) = handle.get_webview_window("main")
+                    {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+            });
             app.manage(lock);
+            let sample = dir.join("plugins/review-prompts");
+            if !sample.exists() && std::fs::create_dir_all(&sample).is_ok() {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::File::create_new(sample.join("plugin.json")) {
+                    let _ = f.write_all(include_bytes!("../plugins/review-prompts/plugin.json"));
+                }
+            }
             let db = Connection::open(dir.join("workspace.sqlite"))?;
             let dock = Dock::init_with_settings(db, Some(dir.join("settings.json")))
                 .map_err(std::io::Error::other)?;
@@ -671,19 +722,18 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             overview,
-            agent_status,
+            workspace_revision,
+            probe_agent,
             models,
             refresh_agents,
             settings_get,
             settings_save,
-            plugin_toggle,
             create,
             history,
             change,
             send,
             stop,
             questions,
-            create_question,
             answer_question,
             files,
             read_file,

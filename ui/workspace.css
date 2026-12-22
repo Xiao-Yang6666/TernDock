@@ -100,35 +100,6 @@ body {
   grid-template-rows: 37px minmax(0, 1fr);
   position: relative;
 }
-#board-panel {
-  grid-area: 2 / 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  background: var(--bg);
-  z-index: 2;
-}
-#board-panel[hidden] {
-  display: none;
-}
-#board-panel .board {
-  width: min(1180px, calc(100% - 48px));
-  margin: 0 auto;
-  padding: 30px 0 44px;
-}
-.board-help {
-  margin: 7px 0 20px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.board .eyebrow {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--muted);
-  font-size: 11px;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-}
 #bar {
   border-bottom: 1px solid var(--stroke);
   padding: 0 4px 0 0;
