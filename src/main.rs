@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod archive;
+mod git_history;
 mod mcp;
 mod provider;
 mod settings;
@@ -370,9 +371,12 @@ fn refresh_agents() {
 fn settings_get(state: State<Store>) -> Result<Value> {
     let dock = state.lock().map_err(err)?;
     let root = settings::plugin_root(&dock.settings, &dock.app_data_dir);
-    Ok(
-        json!({"settings":settings::as_value(&dock.settings),"plugin_root":root,"plugins":settings::scan_plugins(&root,&dock.settings.enabled_plugins)}),
-    )
+    let mut plugins = settings::scan_plugins(&root, &dock.settings.enabled_plugins);
+    let mut history: settings::PluginManifest =
+        serde_json::from_str(include_str!("../plugins/git-history/plugin.json")).map_err(err)?;
+    history.enabled = dock.settings.git_history;
+    plugins.insert(0, history);
+    Ok(json!({"settings":settings::as_value(&dock.settings),"plugin_root":root,"plugins":plugins}))
 }
 
 #[tauri::command]
@@ -805,6 +809,7 @@ fn main() {
             files,
             read_file,
             git_status,
+            git_history::git_history,
             git_file,
             codex_models
         ])

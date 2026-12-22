@@ -91,6 +91,99 @@ try {
             plugins: [],
           };
         if (cmd === 'settings_save' || cmd === 'plugin_toggle') return {};
+        if (cmd === 'git_history') {
+          const q = arg.request;
+          const keys = [
+            '1e24d7a9',
+            '2adf5608',
+            '3481fa0e',
+            '4307c8ed',
+            '5cb9eed2',
+            '6bba2100',
+            '78ac2619',
+            '8dee83bf',
+            '9a72ee3e',
+            'a339486c',
+            'b1a340ff',
+            'c3326eed',
+          ].map((x) => x.padEnd(40, '0'));
+          const people = ['林舟', 'Mia', '周航', 'Kira'];
+          const subjects = [
+            '合并分支 feature/session 到 main',
+            '修复连接超时后的重试逻辑',
+            '支持恢复最近的 SSH 会话',
+            '为会话标签添加键盘快捷键',
+            '统一主机配置的加载入口',
+            '合并分支 fix/terminal',
+            '修复终端重绘时的光标偏移',
+            '保留未发送的消息草稿',
+            '补充连接状态回归测试',
+            '更新开发文档',
+            '优化终端搜索',
+            '初始化项目',
+          ];
+          const rows = subjects.map((subject, i) => ({
+            sha: keys[i],
+            author: people[i % 4],
+            time: 1797891200 - i * 3277,
+            subject,
+            refs:
+              [
+                'HEAD -> main, origin/main',
+                '',
+                'feature/session',
+                '',
+                'v0.7.1',
+                '',
+                'fix/terminal',
+              ][i] || '',
+            parents: [[1, 2], [4], [3], [4], [5], [6, 7], [8], [8], [9], [10], [11], []][i].map(
+              (p) => keys[p],
+            ),
+          }));
+          if (q.op === 'refs')
+            return [
+              'heads/main',
+              'heads/feature/session',
+              'heads/fix/terminal',
+              'remotes/origin/main',
+              'tags/v0.7.1',
+            ].map((name, i) => ({ name: 'refs/' + name, current: i === 0 }));
+          if (q.op === 'blame')
+            return {
+              lines: q.line ? [keys[2]] : [keys[2], keys[1], keys[3]],
+              commits: Object.fromEntries(rows.map((r) => [r.sha, { ...r, summary: r.subject }])),
+            };
+          if (q.op === 'log')
+            return {
+              rows: rows.filter(
+                (r, i) =>
+                  (!q.path || i === 2) &&
+                  r.subject.includes(q.query) &&
+                  r.author.includes(q.author),
+              ),
+              more: false,
+            };
+          if (q.op === 'detail') {
+            const row = rows.find((x) => x.sha === q.sha);
+            return {
+              ...row,
+              message: row.subject,
+              email: 'dev@example.invalid',
+              files: [
+                { code: 'M', path: 'src/main.rs' },
+                { code: 'A', path: 'src/session.rs' },
+                { code: 'M', path: 'ui/app.js' },
+                { code: 'M', path: 'Cargo.toml' },
+              ],
+            };
+          }
+          if (q.op === 'patch')
+            return {
+              content:
+                '@@ -1,3 +1,3 @@\n fn main() {\n-    connect();\n+    restore_session();\n }',
+            };
+        }
         if (cmd === 'git_status')
           return {
             available: true,
@@ -238,6 +331,42 @@ try {
   await page.waitForSelector('#preview .source');
   assert.match(await page.innerText('#reader'), /fn main/);
   await shot('preview');
+  await page.setViewportSize({ width: 1620, height: 940 });
+  const sourceLine = page.locator('#reader .source > [data-line="1"]');
+  await sourceLine.click({ button: 'right' });
+  await page.waitForSelector('.line-commit:has-text("周航")');
+  await shot('git-context');
+  await click('.line-commit');
+  await page.waitForSelector('.commit-message:has-text("恢复最近")');
+  await click('#git-close');
+  await sourceLine.click({ button: 'right' });
+  await click('.workspace-menu button:has-text("显示行提交人")');
+  await page.waitForSelector('.blame-mark:has-text("周航")');
+  await click('.blame-mark:has-text("周航")');
+  await page.waitForSelector('.commit-message:has-text("恢复最近")');
+  assert.equal(await page.locator('.commit-row').count(), 12);
+  assert.equal(await page.locator('.commit-row.chosen code').innerText(), '3481fa0e');
+  assert.equal(await page.locator('.commit-graph').first().locator('path').count(), 2);
+  await page.mouse.move(300, 300);
+  await shot('git-history');
+  await click('.commit-files [data-file="0"]');
+  await page.waitForSelector('.compare-body .added:has-text("restore_session")');
+  assert.ok((await page.locator('#modal').boundingBox()).width > 1500);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  assert.ok(await page.isVisible('#git-panel'));
+  await click('.commit-to-chat');
+  assert.match(await page.inputValue('#prompt'), /3481fa0e/);
+  await page.fill('#prompt', '');
+  await page.fill('#log-query', '光标');
+  await page.waitForSelector('.commit-message:has-text("光标")');
+  assert.equal(await page.locator('.commit-row').count(), 1);
+  await sourceLine.click({ button: 'right' });
+  await click('.workspace-menu button:has-text("查看此行提交记录")');
+  await page.waitForSelector('.history-scope:has-text("第 1 行")');
+  await page.waitForSelector('.commit-message:has-text("恢复最近")');
+  await click('#git-close');
+  await page.setViewportSize({ width: 1180, height: 765 });
   await page.fill('#prompt', '保留草稿');
   assert.equal(await page.locator('[data-action=suggest]:visible').count(), 0);
   await page.evaluate(() => {
@@ -269,16 +398,16 @@ try {
   await page.waitForSelector('#reader .source');
   await page.keyboard.press('Escape');
   await click('.git-entry:has-text("main.rs")');
-  await page.waitForSelector('#reader .added');
+  await page.waitForSelector('#modal .compare-body .added');
   await page.setViewportSize({ width: 1600, height: 900 });
-  await page.waitForSelector('#reader .diff-columns .added');
-  assert.equal(await page.locator('#reader .gap').count(), 1);
+  await page.waitForSelector('#modal .compare-body .diff-columns .added');
+  assert.equal(await page.locator('#modal .compare-body .gap').count(), 1);
   await shot('diff');
-  await click('#reader [data-mode=inline]');
-  await page.waitForSelector('#reader .diff-inline');
-  await click('#reader [data-mode=split]');
+  await click('#modal .compare-body [data-mode=inline]');
+  await page.waitForSelector('#modal .compare-body .diff-inline');
+  await click('#modal .compare-body [data-mode=split]');
   await page.setViewportSize({ width: 1180, height: 765 });
-  await click('[data-action=preview-close]');
+  await click('#modal [data-action=cancel]');
   await click('.file-item [data-action=reference]');
   assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
   assert.equal(await page.locator('#preview').isVisible(), false);
@@ -389,7 +518,7 @@ try {
   await click('#projects');
   await click('#projects-options [role=option]:last-child');
   assert.match(await page.innerText('#projects'), /TernTTY/);
-  await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
+  await page.waitForSelector('#toast', { state: 'hidden', timeout: 9000 });
   await shot('board');
   await page.locator('[data-status=todo] .card').dragTo(page.locator('[data-status=waiting]'));
   await page.waitForSelector('[data-status=waiting] .card');
@@ -416,7 +545,7 @@ try {
   await page.click('.send');
   await page.waitForSelector('.assistant');
   await page.waitForSelector('#files .file-row');
-  await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
+  await page.waitForSelector('#toast', { state: 'hidden', timeout: 9000 });
   await shot('workspace');
   await page.fill('#prompt', '/arch');
   await click('#local-commands [data-action=archive]');
@@ -476,7 +605,7 @@ try {
   await page.waitForSelector('.recent-project');
   assert.equal(await page.innerText('.recent-project strong'), 'TernTTY');
   assert.equal(await page.innerText('.recent-project small'), 'E:\\Dev\\TernTTY');
-  await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
+  await page.waitForSelector('#toast', { state: 'hidden', timeout: 9000 });
   await shot('projects');
   await page.keyboard.press('Escape');
   const otherTab = page.locator('#tabs [data-tab-id]:has-text("整理项目配置")');
@@ -521,7 +650,7 @@ try {
   assert.equal(await page.inputValue('#peer-prompt'), '归档后的草稿');
   await page.locator('.git-entry:has-text("main.rs")').click({ button: 'right' });
   await click('.workspace-menu button:has-text("查看差异")');
-  await page.waitForSelector('#reader .diff-columns');
+  await page.waitForSelector('#modal .compare-body .diff-columns');
   await page.keyboard.press('Escape');
   await page.locator('.folder-row').first().click({ button: 'right' });
   assert.ok(await page.isVisible('.workspace-menu button:has-text("复制完整路径")'));

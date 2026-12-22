@@ -2,6 +2,10 @@
 
 每个插件是一个文件夹，至少包含 `plugin.json`。插件目录默认位于当前用户的应用数据目录下的 `plugins` 文件夹，设置页会显示实际位置。
 
+## 内置插件
+
+[Git 历史与行归属](git-history/plugin.json) 随应用编译，保留 ID `git-history`。界面入口在 `ui/git-history.js`，底层只读查询在 `src/git_history.rs`。设置中的开关同时控制入口和后端调用。停用插件不会关闭核心的工作区 Git 操作。外部清单不能覆盖该 ID，也不会因声明相同能力而获得内置命令的执行权限。
+
 ## Manifest
 
 ```json

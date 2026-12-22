@@ -30,6 +30,8 @@ pub struct AppSettings {
     pub task_mcp: bool,
     #[serde(default = "default_true")]
     pub auto_archive: bool,
+    #[serde(default = "default_true")]
+    pub git_history: bool,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
     #[serde(default = "default_update_repo")]
@@ -70,6 +72,7 @@ impl Default for AppSettings {
             auto_update: true,
             task_mcp: true,
             auto_archive: true,
+            git_history: true,
             update_channel: default_update_channel(),
             update_repo: default_update_repo(),
             plugin_dir: String::new(),
@@ -178,7 +181,8 @@ pub fn scan_plugins(root: &Path, enabled: &[String]) -> Vec<PluginManifest> {
         let Ok(mut manifest) = serde_json::from_slice::<PluginManifest>(&bytes) else {
             continue;
         };
-        if !valid_id(&manifest.id)
+        if manifest.id == "git-history"
+            || !valid_id(&manifest.id)
             || manifest.name.trim().is_empty()
             || manifest.version.trim().is_empty()
         {

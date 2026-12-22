@@ -29,6 +29,24 @@ git(
   '-qm',
   'initial',
 );
+git('config', 'user.name', 'Test');
+git('config', 'user.email', 'test@example.invalid');
+git('config', 'commit.gpgsign', 'false');
+const tracked = resolve(root, 'project/src/历史 文件.txt');
+writeFileSync(tracked, 'original\nstable\n');
+git('add', 'project/src/历史 文件.txt');
+git('commit', '-qm', 'add history file');
+git('switch', '-qc', 'feature/trace');
+writeFileSync(tracked, 'revised\nstable\n');
+git('commit', '-qam', 'trace edits');
+const feature = git('rev-parse', 'HEAD').trim();
+git('tag', 'trace-v1');
+git('switch', '-q', 'main');
+writeFileSync(resolve(root, 'project/readme.txt'), 'main\n');
+git('add', 'project/readme.txt');
+git('commit', '-qm', 'main change');
+git('merge', '-q', '--no-ff', 'feature/trace', '-m', 'merge trace');
+writeFileSync(tracked, 'new local line\nrevised\nstable\n');
 writeFileSync(resolve(root, 'project/src/main.rs'), 'fn main() { println!("ok"); }');
 writeFileSync(resolve(root, 'project/新 文件.md'), '# Welcome');
 mkdirSync(resolve(root, 'project/src/main/java/com/example/demo'), { recursive: true });
@@ -122,6 +140,36 @@ await launch(async (page) => {
   await page.click('#files .folder-row:has-text("java/com/example/demo")');
   await page.waitForSelector('.file-row:has-text("DemoApplication.java")');
   await page.waitForSelector('.folder-row:has-text("resources")');
+  await page.click('#files .file-row:has-text("历史 文件.txt")');
+  const line = page.locator('#reader .source > [data-line="2"]');
+  await line.click({ button: 'right' });
+  await page.waitForSelector('.line-commit:has-text("trace edits")');
+  await page.click('.workspace-menu button:has-text("显示行提交人")');
+  await page.waitForSelector('.blame-mark:has-text("未提交")');
+  await page.waitForSelector('.blame-mark:has-text("Test")');
+  await line.locator('button').click();
+  await page.waitForSelector('.commit-message:has-text("trace edits")');
+  assert.equal(await page.locator('.commit-row.chosen').getAttribute('data-sha'), feature);
+  await page.click('.commit-files button:has-text("历史 文件.txt")');
+  await page.waitForSelector('.compare-body .removed:has-text("original")');
+  await page.waitForSelector('.compare-body .added:has-text("revised")');
+  await page.keyboard.press('Escape');
+  await page.click('.commit-row:has-text("merge trace")');
+  await page.waitForSelector('.git-detail select');
+  await page.selectOption('.git-detail select', '1');
+  await page.waitForSelector('.commit-files button:has-text("readme.txt")');
+  await page.click('.branch-item:has-text("feature/trace")');
+  await page.waitForSelector('.commit-message:has-text("trace edits")');
+  assert.equal(await page.locator('.commit-row:has-text("merge trace")').count(), 0);
+  await line.click({ button: 'right' });
+  await page.click('.workspace-menu button:has-text("查看此行提交记录")');
+  await page.waitForSelector('.commit-message:has-text("trace edits")');
+  assert.equal(await page.locator('.commit-row').count(), 2);
+  await page.click('.commit-row:has-text("add history file")');
+  await page.waitForSelector('.commit-files [data-code=A]');
+  await page.click('.preview-bar [data-action=file-history]');
+  await page.waitForSelector('.commit-message:has-text("trace edits")');
+  await page.click('#git-close');
   await page.click('#files .file-row:has-text("main.rs")');
   await page.waitForSelector('#reader .source');
   assert.match(await page.innerText('#reader'), /println/);
@@ -131,13 +179,18 @@ await launch(async (page) => {
   assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
   await page.waitForSelector('.git-summary:has-text("main")');
   await page.click('.git-entry:has-text("main.rs")');
-  await page.waitForSelector('#reader .removed');
-  assert.match(await page.innerText('#reader'), /println/);
+  await page.waitForSelector('.compare-body .removed');
+  assert.match(await page.innerText('.compare-body'), /println/);
+  await page.keyboard.press('Escape');
+  await page.click('.git-entry:has-text("新 文件.md")');
+  await page.waitForSelector('.compare-body .added:has-text("Welcome")');
+  await page.keyboard.press('Escape');
   await page.click('.change:has-text("新 文件.md") [data-action=stage]');
   await page.waitForSelector('.change:has-text("新 文件.md") [data-action=unstage]');
   assert.match(git('diff', '--cached', '--name-only', '-z'), /新 文件.md/);
   await page.click('.git-entry:has-text("新 文件.md")');
-  await page.waitForSelector('#reader .added:has-text("Welcome")');
+  await page.waitForSelector('.compare-body .added:has-text("Welcome")');
+  await page.keyboard.press('Escape');
   await page.click('.change:has-text("新 文件.md") [data-action=unstage]');
   await page.waitForSelector('.change:has-text("新 文件.md") [data-action=stage]');
   assert.equal(git('diff', '--cached', '--name-only'), '');
@@ -303,8 +356,22 @@ await launch(async (page) => {
   await page.click('.agent-pref');
   await page.click('[data-pref=tools]');
   await page.check('#auto-archive');
+  await page.uncheck('[data-plugin=git-history]');
   await page.click('#settings-form [type=submit]');
   await page.waitForSelector('#modal', { state: 'hidden' });
+  await page.waitForSelector('#status [data-action=git-log]', { state: 'detached' });
+  const result = await page.evaluate(async () => {
+    try {
+      await window.__TAURI_INTERNALS__.invoke('git_history', {
+        id: document.querySelector('#tabs .on').dataset.tabId,
+        request: { op: 'refs' },
+      });
+      return 'unexpected success';
+    } catch (e) {
+      return String(e);
+    }
+  });
+  assert.match(result, /已停用/);
   await page.fill('#prompt', '第三阶段需求');
   await page.click('.send');
   await page.waitForSelector('.assistant');

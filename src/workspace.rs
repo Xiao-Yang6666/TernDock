@@ -11,7 +11,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const MAX: usize = 768 * 1024;
 
-fn validate(relative: &str) -> Result<()> {
+pub(crate) fn validate(relative: &str) -> Result<()> {
     for part in Path::new(relative).components() {
         let Component::Normal(name) = part else {
             return Err("无效项目路径".into());
@@ -93,7 +93,7 @@ pub fn preview(root: &Path, relative: &str) -> Result<Value> {
 }
 
 // Git reports repository-relative paths with -z, even from a project subfolder.
-async fn git(dir: &str, args: &[&str], limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn git(dir: &str, args: &[&str], limit: usize) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         .args([
@@ -105,6 +105,7 @@ async fn git(dir: &str, args: &[&str], limit: usize) -> Result<Vec<u8>> {
         .args(args)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -152,7 +153,7 @@ pub async fn head(dir: &str) -> Option<String> {
     let rev = String::from_utf8(raw).ok()?.trim().to_string();
     valid_revision(&rev).then_some(rev)
 }
-fn valid_revision(rev: &str) -> bool {
+pub(crate) fn valid_revision(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -307,6 +308,22 @@ pub async fn status(dir: &str) -> Result<Value> {
     }
     Ok(json!({"available":true,"branch":branch,"entries":entries,"truncated":truncated}))
 }
+// Prefer whole-file context. For large files, re-read a compact patch so
+// unchanged lines do not push the actual edit past the preview budget.
+pub(crate) async fn single_patch(dir: &str, mut args: Vec<&str>) -> Result<Value> {
+    let mut raw = git(dir, &args, MAX).await?;
+    let compact = raw.len() > MAX || raw.iter().filter(|b| **b == b'\n').count() >= 10000;
+    if compact {
+        if let Some(context) = args.iter_mut().find(|a| **a == "--unified=10000") {
+            *context = "--unified=5";
+        }
+        raw = git(dir, &args, MAX).await?;
+    }
+    let mut value = text_preview(raw);
+    value["compact"] = json!(compact);
+    Ok(value)
+}
+
 pub async fn git_file(dir: &str, path: &str, action: &str) -> Result<Value> {
     validate(path)?;
     if path.is_empty() || Path::new(dir).join(path).is_dir() {
@@ -325,6 +342,7 @@ pub async fn git_file(dir: &str, path: &str, action: &str) -> Result<Value> {
         "diff" | "cached" => {
             let mut args = vec![
                 "diff",
+                "--unified=10000",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",
@@ -335,7 +353,7 @@ pub async fn git_file(dir: &str, path: &str, action: &str) -> Result<Value> {
                 args.push("--cached");
             }
             args.extend(["--", path]);
-            Ok(text_preview(git(dir, &args, MAX).await?))
+            single_patch(dir, args).await
         }
         _ => Err("未知 Git 操作".into()),
     }

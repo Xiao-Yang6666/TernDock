@@ -656,11 +656,11 @@ body {
 .source-meta span:first-child {
   color: var(--accent);
 }
-.source .tok-keyword { color: #c792ea; }
-.source .tok-string { color: #addb67; }
-.source .tok-number { color: #f78c6c; }
-.source .tok-comment { color: #718096; font-style: italic; }
-.source .tok-property { color: #82aaff; }
+:is(.source,.compare-body) .tok-keyword { color: #c792ea; }
+:is(.source,.compare-body) .tok-string { color: #addb67; }
+:is(.source,.compare-body) .tok-number { color: #f78c6c; }
+:is(.source,.compare-body) .tok-comment { color: #718096; font-style: italic; }
+:is(.source,.compare-body) .tok-property { color: #82aaff; }
 .source > span {
   display: inline-block;
   min-width: 100%;

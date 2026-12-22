@@ -4,6 +4,7 @@ import './controls.css';
 import './archive.css';
 import './editor.css';
 import { renderDiff } from './diff.js';
+import { installHistory } from './git-history.js';
 import { esc, names } from './format.js';
 import { openArchive, openHistory } from './archive.js';
 import { invoke, Channel } from '@tauri-apps/api/core';
@@ -160,9 +161,30 @@ let leftWidth = Number(localStorage.getItem('left-width')) || 238,
   rightWidth = Number(localStorage.getItem('right-width')) || 248;
 let lastSide = 'left';
 const panel = $('#board-panel');
+const historyPlugin = installHistory({
+  invoke,
+  icon,
+  getChat: () => chat,
+  closeBoard,
+  compare,
+  notify,
+  referenceCommit: (sha, title) => {
+    const input = $('#prompt');
+    if (!input) return;
+    input.setRangeText(
+      'Git 提交 ' + sha + ' · ' + title + '\n',
+      input.selectionStart,
+      input.selectionEnd,
+      'end',
+    );
+    input.oninput();
+    input.focus();
+  },
+});
 let promptPlugins = [];
 async function loadPlugins() {
-  const { plugins } = await invoke('settings_get');
+  const { plugins, settings } = await invoke('settings_get');
+  historyPlugin.configure(settings.git_history !== false);
   promptPlugins = plugins
     .filter((p) => p.enabled && p.kind === 'prompts' && p.capabilities.includes('composer'))
     .flatMap((p) => p.prompts || [])
@@ -302,8 +324,9 @@ function chrome() {
         '',
       )}</div>${button('new', Plus, '新对话 · Ctrl N')}<div class="grow"></div>${chat ? button('split', peer.hidden ? Columns2 : PanelRightClose, peer.hidden ? '左右拆分对话 · Ctrl + \\' : '合并对话窗格') : ''}`;
   $('#tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  historyPlugin.sync(chat);
   $('#status').innerHTML =
-    `<b>TernDock ${version}</b><span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><button data-action="agents"><i class="${agents.length ? 'ok' : ''}"></i>${agents.length} / 3 个工具已定位</button>${button('settings', Settings, '设置')}${button('refresh', RefreshCw, '重新检测工具')}`;
+    `<b>TernDock ${version}</b>${chat && historyPlugin.enabled ? '<button data-action="git-log" title="Git 提交图 · Ctrl Shift G">' + icon(GitBranch, 14) + ' Git</button>' : ''}<span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><button data-action="agents"><i class="${agents.length ? 'ok' : ''}"></i>${agents.length} / 3 个工具已定位</button>${button('settings', Settings, '设置')}${button('refresh', RefreshCw, '重新检测工具')}`;
   layout();
   inspector();
   board();
@@ -425,7 +448,7 @@ async function loadGit(c, version) {
     }
     const { entries, truncated, branch } = status;
     const branchName = branch === 'HEAD (no branch)' ? '游离 HEAD' : branch;
-    target.innerHTML = `<div class="git-summary row">${icon(GitBranch, 14)}<span class="file-label" title="${esc(branchName)}">${esc(branchName)}</span><div class="grow"></div><small>${entries.length || truncated ? entries.length + (truncated ? '+' : '') + ' 个变更' : '工作区干净'}</small></div><div class="changes"></div>`;
+    target.innerHTML = `<div class="git-summary row">${icon(GitBranch, 14)}<span class="file-label" title="${esc(branchName)}">${esc(branchName)}</span><div class="grow"></div><small>${entries.length || truncated ? entries.length + (truncated ? '+' : '') + ' 个变更' : '工作区干净'}</small>${historyPlugin.enabled ? button('git-log', History, '查看 Git 提交图 · Ctrl Shift G') : ''}</div><div class="changes"></div>`;
     const list = target.querySelector('.changes');
     const conflict = (xy) => ['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(xy);
     for (const [label, items, cached] of [
@@ -445,7 +468,7 @@ async function loadGit(c, version) {
         const code = conflict(xy) ? 'U' : xy[cached ? 0 : 1];
         const op = cached ? 'unstage' : 'stage',
           hint = cached ? '取消暂存' : '暂存';
-        const mode = xy === '??' ? 'file' : cached ? 'cached' : 'diff';
+        const mode = xy === '??' ? 'new' : cached ? 'cached' : 'diff';
         row.innerHTML = `<button class="git-entry" title="${esc(path)}"><span class="git-code" data-code="${esc(code)}">${esc(code)}</span><span class="file-label">${esc(base(path))}</span><small class="file-label">${esc(path.slice(0, -base(path).length).slice(0, -1))}</small></button>${conflict(xy) ? '' : button(op, cached ? Minus : Plus, hint + ' · ' + path)}`;
         markPreview(row.firstElementChild, path, mode);
         row.firstElementChild.onclick = () => previewFile(c, path, mode);
@@ -590,23 +613,69 @@ function reference(path) {
   input.oninput();
   input.focus();
 }
+async function compare(path, labels, fetchPatch) {
+  dialog(
+    icon(GitBranch, 16) + '<span title="' + esc(path) + '">' + esc(path) + '</span>',
+    '<section class="compare-body" tabindex="0"><div class="tree-hint">正在读取差异…</div></section>',
+  );
+  const body = modal.querySelector('.compare-body');
+  body.focus();
+  try {
+    const { content, binary, truncated, compact } = await fetchPatch();
+    if (!body.isConnected || !modal.open) return;
+    if (binary || !content || /^Binary files .* differ$/m.test(content)) {
+      body.innerHTML =
+        '<div class="tree-hint">' +
+        (binary || content
+          ? '二进制或非 UTF-8 文件，无法进行文本对比'
+          : '没有可显示的差异，请刷新 Git 状态') +
+        '</div>';
+      return;
+    }
+    const lines = content.split(/\r?\n/, 10001);
+    body.innerHTML =
+      (truncated || lines.length > 10000
+        ? '<div class="tree-hint">差异较大，仅显示前 768 KiB 或 10,000 行。</div>'
+        : compact
+          ? '<div class="tree-hint">大文件已折叠未修改的区域。</div>'
+          : '') + '<div class="patch-view"></div>';
+    const language = previewLanguage(path);
+    renderDiff(body.querySelector('.patch-view'), lines.slice(0, 10000).join('\n'), labels, {
+      navigate: true,
+      highlight: (line) => highlightLine(line, language),
+    });
+  } catch (e) {
+    body.innerHTML = '<div class="tree-hint">' + esc(e) + '</div>';
+  }
+}
 async function previewFile(c, path, mode = 'file') {
+  if (mode === 'new')
+    return compare(path, ['未跟踪 · 空文件', '工作区'], async () => {
+      const result = await invoke('read_file', { id: c.id, relative: path });
+      if (result.image || result.binary) return { binary: true };
+      if (!result.content) return { content: '新增空文件' };
+      const added = result.content.replace(/\r?\n$/, '').split(/\r?\n/);
+      return {
+        content: '@@ -0,0 +1,' + added.length + ' @@\n+' + added.join('\n+'),
+        truncated: result.truncated,
+      };
+    });
+  if (mode !== 'file')
+    return compare(path, mode === 'cached' ? ['HEAD', '暂存区'] : ['暂存区', '工作区'], () =>
+      invoke('git_file', { id: c.id, relative: path, action: mode }),
+    );
   const request = (preview = { path, mode });
   highlightPreview();
   pane.hidden = false;
   lastSide = 'right';
   layout();
   view.inert = false;
-  const label = { file: '只读预览', diff: '未暂存差异', cached: '已暂存差异' }[mode];
-  pane.innerHTML = `<div class="preview-bar row">${icon(mode === 'file' ? FileCode2 : GitBranch, 15)}<strong class="file-label" title="${esc(path)}">${esc(path)}</strong><div class="grow"></div><small>${label}</small>${button('reference', AtSign, '引用路径到对话')}${button('preview-refresh', RefreshCw, '重新读取')}${button('preview-close', X, '返回对话 · Esc')}</div><div id="reader" tabindex="0"><div class="tree-hint">读取中…</div></div>`;
+  const label = '只读预览';
+  pane.innerHTML = `<div class="preview-bar row">${icon(FileCode2, 15)}<strong class="file-label" title="${esc(path)}">${esc(path)}</strong><div class="grow"></div><small>${label}</small>${historyPlugin.enabled ? button('file-history', History, '查看文件历史') : ''}${button('reference', AtSign, '引用路径到对话')}${button('preview-refresh', RefreshCw, '重新读取')}${button('preview-close', X, '返回对话 · Esc')}</div><div id="reader" tabindex="0"><div class="tree-hint">读取中…</div></div>`;
   const reader = $('#reader');
   reader.focus();
   try {
-    const result = await invoke(mode === 'file' ? 'read_file' : 'git_file', {
-      id: c.id,
-      relative: path,
-      action: mode,
-    });
+    const result = await invoke('read_file', { id: c.id, relative: path });
     if (preview !== request) return;
     const { content, image, binary, truncated } = result;
     if (image) {
@@ -620,11 +689,7 @@ async function previewFile(c, path, mode = 'file') {
     if (binary || !content) {
       reader.innerHTML =
         '<div class="tree-hint">' +
-        (binary
-          ? '二进制文件或非 UTF-8 编码，无法预览'
-          : mode === 'file'
-            ? '空文件'
-            : '没有可显示的差异，请刷新 Git 状态') +
+        (binary ? '二进制文件或非 UTF-8 编码，无法预览' : '空文件') +
         '</div>';
       return;
     }
@@ -634,15 +699,6 @@ async function previewFile(c, path, mode = 'file') {
       ? '<div class="tree-hint">文件较大，仅显示前 768 KiB 或 10,000 行。</div>'
       : '';
     const language = previewLanguage(path);
-    if (mode !== 'file') {
-      reader.innerHTML = notice + '<div class="patch-view"></div>';
-      renderDiff(
-        reader.querySelector('.patch-view'),
-        lines.slice(0, 10000).join('\n'),
-        mode === 'cached' ? ['HEAD', '暂存区'] : ['暂存区', '工作区'],
-      );
-      return;
-    }
     function source() {
       reader.innerHTML =
         notice +
@@ -655,7 +711,7 @@ async function previewFile(c, path, mode = 'file') {
           .join('\n') +
         '</pre>';
     }
-    if (mode === 'file' && /\.(md|markdown)$/i.test(path) && !clipped) {
+    if (/\.(md|markdown)$/i.test(path) && !clipped) {
       const toggle = document.createElement('button');
       toggle.className = 'btn';
       toggle.textContent = '源码';
@@ -993,6 +1049,7 @@ async function moveTask(id, status) {
   }
 }
 function boardVisibility(show) {
+  if (show) historyPlugin.close();
   panel.hidden = !show;
   document.body.classList.toggle('with-board', show);
   for (const b of document.querySelectorAll('#navigation [data-action=board]')) {
@@ -1710,7 +1767,7 @@ function showMenu(event, items) {
       if (menu.lastElementChild?.tagName === 'BUTTON') menu.append(document.createElement('hr'));
       continue;
     }
-    const [title, glyph, run, hint] = item;
+    const [title, glyph, run, hint, decorate] = item;
     const el = document.createElement('button');
     el.type = 'button';
     el.setAttribute('role', 'menuitem');
@@ -1721,6 +1778,7 @@ function showMenu(event, items) {
       guard(run)();
     };
     menu.append(el);
+    decorate?.(el);
   }
   if (menu.lastElementChild?.tagName === 'HR') menu.lastElementChild.remove();
   if (!menu.childElementCount) return;
@@ -1887,6 +1945,7 @@ document.addEventListener('contextmenu', (e) => {
     const full = dir.replace(/[\\/]$/, '') + '/' + path;
     return menu([
       selection && target.closest('#reader') && ['复制所选内容', Clipboard, () => copy(selection)],
+      ...(!folder ? historyPlugin.actions(target, path) : []),
       folder
         ? [
             file.getAttribute('aria-expanded') === 'true' ? '折叠目录' : '展开目录',
@@ -1989,8 +2048,8 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
     <p>Codex 和 Claude Code 可以更新当前任务、提出问题和读取回答。Antigravity 使用原生会话。此设置不会修改 CLI 的全局配置。</p>
     <label class="pref-enable">任务完成后自动归档<input id="auto-archive" type="checkbox" ${cfg.auto_archive !== false ? 'checked' : ''}></label>
     <p>标记完成时保存本地摘要、原始对话和 Git 快照，不调用模型。普通回复结束不会触发。</p>
-    <h3>本地插件</h3><code>${esc(data.plugin_root)}</code><p>快捷指令插件只向输入框插入草稿。其他类型仅显示清单，不执行命令。</p>
-    ${data.plugins.map((p) => `<label class="pref-enable">${esc(p.name)} · ${esc(p.version)}<input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
+    <h3>插件</h3><code>${esc(data.plugin_root)}</code><p>内置插件随应用提供。外部插件可插入快捷指令，不会执行第三方命令。</p>
+    ${data.plugins.map((p) => `<label class="pref-enable">${p.kind === 'builtin' ? '内置 · ' : ''}${esc(p.name)} · ${esc(p.version)}<input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
     <section data-page="updates" hidden><h2>版本更新</h2><p>当前版本 ${version} · GitHub Releases</p><label class="pref-enable">启动时检查更新<input type="checkbox" id="auto-update" ${cfg.auto_update ? 'checked' : ''}></label><label class="pref-field" for="update-repo">更新仓库</label><input id="update-repo" value="${esc(cfg.update_repo)}"><label class="pref-field" for="update-channel">更新通道</label><select id="update-channel"><option value="stable">稳定版</option><option value="beta">含测试版</option></select><div class="pref-field row"><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><span id="update-result"></span></div></section></div>
     <footer class="row"><span role="status" id="pref-result"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary" type="submit">${icon(Check, 15)}保存设置</button></footer>`;
   modal.replaceChildren(form);
@@ -2114,9 +2173,10 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
         show('updates');
         throw Error('请填写 组织/仓库');
       }
-      next.enabled_plugins = [...form.querySelectorAll('[data-plugin]:checked')].map(
-        (el) => el.dataset.plugin,
-      );
+      next.git_history = q('[data-plugin="git-history"]')?.checked ?? true;
+      next.enabled_plugins = [
+        ...form.querySelectorAll('[data-plugin]:checked:not([data-plugin="git-history"])'),
+      ].map((el) => el.dataset.plugin);
       for (const id of Object.keys(names)) {
         const value = next.providers[id];
         value.enabled = q('[data-provider-enabled="' + id + '"]').checked;
@@ -2196,6 +2256,12 @@ document.addEventListener(
         break;
       case 'board':
         openBoard();
+        break;
+      case 'git-log':
+        historyPlugin.toggle();
+        break;
+      case 'file-history':
+        if (preview) historyPlugin.open({ path: preview.path, scope: 'HEAD' });
         break;
       case 'board-close':
         closeBoard();
@@ -2379,9 +2445,15 @@ document.addEventListener(
   guard(async (e) => {
     if (!modal.open && !e.defaultPrevented && e.key === 'Escape') {
       if (!panel.hidden) closeBoard();
+      else if (historyPlugin.active()) historyPlugin.close();
       else if (preview) closePreview();
     }
     if (modal.open || !(e.ctrlKey || e.metaKey)) return;
+    if (e.shiftKey && e.key.toLowerCase() === 'g' && historyPlugin.enabled && chat) {
+      e.preventDefault();
+      historyPlugin.toggle();
+      return;
+    }
     if (e.key === '\\') {
       e.preventDefault();
       if (!peer.hidden) {
