@@ -49,6 +49,16 @@ pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,question TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL,updated INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS question_chat ON questions(chat_id,status);
     CREATE TABLE IF NOT EXISTS delivered_answers (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS task_notes(chat_id TEXT PRIMARY KEY,body TEXT NOT NULL,revision INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS forget_notes AFTER DELETE ON chats BEGIN
+        DELETE FROM task_notes WHERE chat_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS note_delivered AFTER INSERT ON delivered_answers BEGIN
+        INSERT INTO task_notes(chat_id,body,revision)
+        SELECT chat_id,'问：'||question||char(10)||'答：'||answer,1 FROM questions WHERE id=NEW.id
+        ON CONFLICT(chat_id) DO UPDATE SET revision=revision+1,
+          body=trim(body||char(10)||char(10)||excluded.body,char(10));
+    END;
     CREATE TRIGGER IF NOT EXISTS delete_answer_receipt AFTER DELETE ON questions BEGIN
         DELETE FROM delivered_answers WHERE id=OLD.id;
     END;
@@ -100,6 +110,28 @@ pub fn undelivered(db: &Connection, chat: &str) -> Result<Vec<(String, String)>>
     .map_err(err)?
     .collect::<rusqlite::Result<_>>()
     .map_err(err)
+}
+
+// Backfill once per existing task, without recreating notes the user has cleared.
+pub fn migrate_notes(db: &Connection) -> Result<()> {
+    db.execute_batch("INSERT OR IGNORE INTO task_notes(chat_id,body,revision)
+        SELECT chat_id,body,1
+        FROM (SELECT chat_id,group_concat('问：'||question||char(10)||'答：'||answer,char(10)||char(10)) body
+        FROM (SELECT q.* FROM questions q JOIN delivered_answers d ON d.id=q.id
+        WHERE NOT EXISTS(SELECT 1 FROM task_notes n WHERE n.chat_id=q.chat_id) ORDER BY q.updated,q.id)
+        GROUP BY chat_id);").map_err(err)
+}
+
+pub fn notes(db: &Connection, id: &str) -> Result<(String, u64)> {
+    Ok(db
+        .query_row(
+            "SELECT body,revision FROM task_notes WHERE chat_id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?
+        .unwrap_or_default())
 }
 pub fn delivered(db: &Connection, id: &str) -> Result<()> {
     db.execute("INSERT OR IGNORE INTO delivered_answers SELECT id FROM questions WHERE id=? AND status='answered'",[id]).map_err(err)?;
@@ -234,6 +266,30 @@ pub fn run_stdio(path: &Path, scope: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notes_are_scoped_idempotent_and_migrated_once() {
+        let dock = crate::Dock::init(Connection::open_in_memory().unwrap()).unwrap();
+        let db = &dock.db;
+        let mut c = crate::Chat::new("test".into(), "codex".into());
+        c.save(db).unwrap();
+        let q = ask(db, &c.id, "执行范围？").unwrap();
+        answer(db, &q, "仅测试库").unwrap();
+        assert_eq!(notes(db, &c.id).unwrap(), (String::new(), 0));
+        delivered(db, &q).unwrap();
+        delivered(db, &q).unwrap();
+        let expected = ("问：执行范围？\n答：仅测试库".to_string(), 1);
+        assert_eq!(notes(db, &c.id).unwrap(), expected);
+        assert_eq!(notes(db, "other").unwrap().1, 0);
+        db.execute("DELETE FROM task_notes", []).unwrap();
+        migrate_notes(db).unwrap();
+        assert_eq!(notes(db, &c.id).unwrap(), expected);
+        db.execute("UPDATE task_notes SET body='',revision=2", [])
+            .unwrap();
+        migrate_notes(db).unwrap();
+        assert_eq!(notes(db, &c.id).unwrap(), (String::new(), 2));
+        db.execute("DELETE FROM chats", []).unwrap();
+        assert_eq!(notes(db, &c.id).unwrap().1, 0);
+    }
     #[test]
     fn scoped_updates_and_answers() {
         let dock = crate::Dock::init(Connection::open_in_memory().unwrap()).unwrap();

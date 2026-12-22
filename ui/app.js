@@ -1,3 +1,10 @@
+import { installExitGuard, localSession } from './session.js';
+import { diagnose, usageLabel, showUsage, newerVersion } from './diagnostics.js';
+import './session.css';
+import { setAppearance, appearancePage, bindAppearance } from './theme.js';
+import { installRails } from './rails.js';
+import { makeTerminal } from './terminal.js';
+import { codeTools } from './code-tools.js';
 import './style.css';
 import './workspace.css';
 import './controls.css';
@@ -22,8 +29,6 @@ import {
   FolderOpen,
   FolderPlus,
   ListTree,
-  PanelLeft,
-  PanelRight,
   File,
   FileCode2,
   ArrowUp,
@@ -52,6 +57,7 @@ import {
   Minus,
   Settings,
   Puzzle,
+  Palette,
   ExternalLink,
   Download,
 } from 'lucide';
@@ -59,6 +65,7 @@ import MarkdownIt from 'markdown-it';
 import { archiveMaterial, handoff } from './context.js';
 import { bindPicker } from './picker.js';
 import { version } from '../package.json';
+import './ide.css';
 const md = new MarkdownIt({ html: false, breaks: true, linkify: false });
 md.disable(['image', 'link', 'autolink']);
 const $ = (s) => document.querySelector(s);
@@ -109,7 +116,7 @@ let chats = [],
   generation = 0;
 const answerDrafts = new Map(),
   positions = new Map();
-const drafts = new Map(),
+const drafts = localSession(notify),
   contexts = new Map(),
   jobs = new Map();
 let view = $('#view'),
@@ -153,7 +160,7 @@ const folded = new Set(),
   closedSections = new Set();
 const work = $('#workspace');
 let fileVersion = 0,
-  idea = '',
+  idea = drafts.get('home') || '',
   homeDir = '',
   leftHidden = localStorage.getItem('left-off') === 'true',
   rightHidden = localStorage.getItem('right-off') === 'true';
@@ -161,77 +168,102 @@ let leftWidth = Number(localStorage.getItem('left-width')) || 238,
   rightWidth = Number(localStorage.getItem('right-width')) || 248;
 let lastSide = 'left';
 const panel = $('#board-panel');
+function insertDraft(text) {
+  const input = $('#prompt') || $('#idea');
+  if (!input) return;
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+}
+const terminal = makeTerminal({
+  getChat: () => chat,
+  invoke,
+  Channel,
+  icon,
+  notify,
+  insert: insertDraft,
+  closeOthers: () => {
+    closeBoard();
+    historyPlugin.close();
+  },
+});
 const historyPlugin = installHistory({
   invoke,
   icon,
   getChat: () => chat,
-  closeBoard,
+  closeBoard: () => {
+    closeBoard();
+    terminal.hide();
+  },
   compare,
   notify,
-  referenceCommit: (sha, title) => {
-    const input = $('#prompt');
-    if (!input) return;
-    input.setRangeText(
-      'Git 提交 ' + sha + ' · ' + title + '\n',
-      input.selectionStart,
-      input.selectionEnd,
-      'end',
-    );
-    input.oninput();
-    input.focus();
-  },
+  referenceCommit: (sha, title) => insertDraft('Git 提交 ' + sha + ' · ' + title + '\n'),
 });
-let promptPlugins = [];
+const ide = codeTools({
+  invoke,
+  goChat: go,
+  getChat: () => chat,
+  open: (c, path, location) => previewFile(c, path, 'file', location),
+  showLeft: () => rails.choose('left', 'find', true),
+  refresh: inspector,
+  notify,
+  dialog,
+  icon,
+  insert: insertDraft,
+});
+installExitGuard({ ide, terminal, jobs, tasks: () => chats, invoke, notify, storage: drafts });
+const rails = installRails({
+  icon,
+  getChat: () => chat,
+  insert: insertDraft,
+  toggle,
+  showSearch: ide.search,
+  showQuestions: loadQuestions,
+  showInspector: loadInspectorTool,
+});
 async function loadPlugins() {
-  const { plugins, settings } = await invoke('settings_get');
+  const { plugins, settings, warning } = await invoke('settings_get');
+  if (warning) notify(warning);
+  setAppearance(settings.appearance);
   historyPlugin.configure(settings.git_history !== false);
-  promptPlugins = plugins
-    .filter((p) => p.enabled && p.kind === 'prompts' && p.capabilities.includes('composer'))
-    .flatMap((p) => p.prompts || [])
-    .slice(0, 16);
+  rails.configure(plugins);
 }
-function addPromptMenu(root = view) {
-  if (!promptPlugins.length) return;
-  const trigger = document.createElement('button');
-  trigger.className = 'ico';
-  trigger.id = 'prompts';
-  trigger.setAttribute('aria-label', '插件快捷指令');
-  trigger.title = '插件快捷指令';
-  trigger.innerHTML = icon(Puzzle, 15);
-  root.querySelector('.agent-pref').after(trigger);
-  bindPicker(
-    trigger,
-    promptPlugins.map((value) => ({ value, label: value, mark: icon(Puzzle, 14), check: '' })),
-    '',
-    (value) => {
-      const input = $('#prompt') || $('#idea');
-      input.setRangeText(value, input.selectionStart, input.selectionEnd, 'end');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
-    },
-  );
-}
+const health = new Map();
 const agentState = (id) => agentStatus.find((a) => a.id === id);
 const agentNote = (id) =>
-  agentState(id)?.enabled === false ? '已停用' : agents.includes(id) ? '已定位' : '未找到';
+  agentState(id)?.enabled === false
+    ? '已停用'
+    : agents.includes(id)
+      ? health.get(id)?.label || '已定位'
+      : '未找到';
 const defaultModel = (id) => homeModels[id] ?? agentState(id)?.default_model ?? '';
 function layout() {
-  const width = window.innerWidth;
+  const width = work.clientWidth;
   const both = !peer.hidden || !pane.hidden;
-  const compact = width < (both ? 1180 : 950);
-  const hideRight = rightHidden || (compact && !leftHidden && lastSide === 'left');
-  const hideLeft = leftHidden || (compact && !rightHidden && lastSide === 'right');
+  const compact = width < (both ? 1090 : 950);
+  const tiny = !pane.hidden && width < 845;
+  const hideRight = tiny || rightHidden || (compact && !leftHidden && lastSide === 'left');
+  const hideLeft = tiny || leftHidden || (compact && !rightHidden && lastSide === 'right');
   work.classList.toggle('left-off', hideLeft);
   work.classList.toggle('right-off', hideRight);
-  const available = width - (both ? (!pane.hidden ? Math.min(696, width - 192) : 688) : 432);
+  const available =
+    width - (both ? (!pane.hidden ? Math.min(668, width - 192) : Math.min(688, width - 190)) : 432);
   const left = hideLeft ? 0 : Math.max(0, Math.min(leftWidth, available - (hideRight ? 0 : 208)));
   const right = Math.max(0, Math.min(rightWidth, available - left));
   work.style.setProperty('--left', left + 'px');
   work.style.setProperty('--right', right + 'px');
-  $('#top [data-action=left]')?.classList.toggle('active', !hideLeft);
-  $('#top [data-action=right]')?.classList.toggle('active', !hideRight);
+  for (const [side, size] of [
+    ['left', left],
+    ['right', right],
+  ]) {
+    const grip = $('#' + side + '-grip');
+    grip.setAttribute('aria-valuenow', Math.round(size));
+    grip.setAttribute('aria-valuetext', Math.round(size) + ' 像素');
+  }
+  rails.sync();
 }
 function toggle(side, open = false) {
+  if (!pane.hidden && work.clientWidth < 845) closePreview(false);
   lastSide = side;
   if (side === 'left') leftHidden = !open && !work.classList.contains('left-off');
   else rightHidden = !open && !work.classList.contains('right-off');
@@ -240,18 +272,40 @@ function toggle(side, open = false) {
 }
 for (const side of ['left', 'right']) {
   const grip = $('#' + side + '-grip');
+  const left = side === 'left';
+  const direction = left ? 1 : -1;
+  const width = () => $('#' + side).getBoundingClientRect().width;
+  const resize = (n) => {
+    if (left) leftWidth = Math.max(186, Math.min(n, 420));
+    else rightWidth = Math.max(208, Math.min(n, 430));
+    layout();
+  };
+  const save = () => localStorage.setItem(side + '-width', left ? leftWidth : rightWidth);
+  grip.setAttribute('aria-valuemin', 0);
+  grip.setAttribute('aria-valuemax', left ? 420 : 430);
+  grip.ondblclick = () => {
+    resize(left ? 238 : 248);
+    save();
+  };
+  grip.onkeydown = (e) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    resize(width() + direction * (e.key === 'ArrowRight' ? 12 : -12));
+    save();
+  };
   grip.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    // Prevent Chromium from starting a drag on the adjacent conversation as the grip moves.
+    e.preventDefault();
+    const start = width(),
+      origin = e.clientX;
     grip.setPointerCapture(e.pointerId);
     grip.classList.add('dragging');
-    grip.onpointermove = (e) => {
-      if (side === 'left') leftWidth = Math.max(186, Math.min(e.clientX, 420));
-      else rightWidth = Math.max(208, Math.min(window.innerWidth - e.clientX, 430));
-      layout();
-    };
+    grip.onpointermove = (event) => resize(start + direction * (event.clientX - origin));
     grip.onlostpointercapture = () => {
       grip.onpointermove = null;
       grip.classList.remove('dragging');
-      localStorage.setItem(side + '-width', side === 'left' ? leftWidth : rightWidth);
+      save();
     };
   };
 }
@@ -270,37 +324,36 @@ function tree() {
     if (!groups.has(c.dir)) groups.set(c.dir, []);
     groups.get(c.dir).push(c);
   }
+  $('#projects-heading').innerHTML =
+    `项目与对话 <small>${groups.size}</small><div class="grow"></div>${button('collapse', ListTree, '折叠或展开全部项目')}${button('open', FolderPlus, '打开项目文件夹 · Ctrl O')}`;
   $('#tree').innerHTML =
-    `<div class="tree-heading">项目 <small>${groups.size}</small><div class="grow"></div>${button('collapse', ListTree, '折叠或展开全部项目')}${button('open', FolderPlus, '打开项目文件夹')}</div>` +
-    ([...groups]
+    [...groups]
       .map(([dir, items]) => {
         const show = query || !folded.has(dir);
-        return `<div class="tree-entry"><button data-action="folder" data-root="${esc(dir)}" aria-expanded="${!!show}" title="${esc(dir)}">${icon(show ? ChevronDown : ChevronRight, 14)}${icon(show ? FolderOpen : Folder, 16)}<span class="tree-title">${esc(base(dir))}</span></button><button class="ico" data-action="project-board" title="查看项目任务" data-root="${esc(dir)}">${icon(Columns3, 14)}</button><button class="ico" data-action="in-project" data-root="${esc(dir)}" title="在此项目新建对话">${icon(Plus, 15)}</button></div>
+        return `<div class="tree-entry"><button data-action="folder" data-root="${esc(dir)}" aria-expanded="${!!show}" title="${esc(dir)}">${icon(show ? ChevronDown : ChevronRight, 14)}${icon(show ? FolderOpen : Folder, 16)}<span class="tree-title">${esc(base(dir))}</span></button><button class="ico" data-action="in-project" data-root="${esc(dir)}" title="在此项目新建对话">${icon(Plus, 15)}</button></div>
  ${show ? '<div class="leaves">' + items.map((c) => `<button draggable="true" class="leaf ${c.id === route ? 'active' : ''}" data-action="chat" data-id="${c.id}" title="${esc(c.title)} · ${names[c.agent]} · ${stages[c.status]}">${logo(c.agent, 15)}<span>${esc(c.title)}</span><i class="${c.status}"></i></button>`).join('') + '</div>' : ''}`;
       })
       .join('') ||
-      `<div class="tree-hint">${query ? '没有找到匹配的对话' : '打开项目后，对话会按文件夹分组。'}<button class="link" data-action="open">${icon(FolderOpen, 14)}打开文件夹</button></div>`);
+    `<div class="tree-hint">${query ? '没有找到匹配的对话' : '打开项目后，对话会按文件夹分组。'}</div>`;
   $('#tree').scrollTop = scroll;
 }
 function chrome() {
+  drafts.set('layout', {
+    route,
+    tabs,
+    peer: peer.task?.id,
+    side: peer.classList.contains('first-pane') ? 'left' : 'right',
+  });
   const active = chats.filter((c) => c.status === 'running').length;
   $('#top').innerHTML =
-    `<img src="terndock.png" alt=""><strong>TernDock</strong>${button('left', PanelLeft, '项目侧栏 · Ctrl B')}<button class="center" data-action="search">${icon(Search, 14)}<span>${esc(chat ? base(chat.dir) : '搜索项目和对话')}</span><kbd>Ctrl K</kbd></button><div class="grow"></div>${button('right', PanelRight, '详情侧栏 · Ctrl Alt B')}`;
-  $('#navigation').innerHTML =
-    `<button data-action="new" class="${route === 'home' ? 'on' : ''}">${icon(MessageSquarePlus)}新对话<kbd>Ctrl N</kbd></button><button data-action="board" class="${!panel.hidden ? 'on' : ''}">${icon(Columns3)}任务看板<kbd>${chats.filter((c) => c.status !== 'done').length}</kbd></button>`;
-  $('#navigation').insertAdjacentHTML(
-    'beforeend',
-    '<button data-action="inbox">' +
-      icon(History) +
-      '待确认问题<kbd>' +
-      chats.reduce((n, c) => n + (c.pending || 0), 0) +
-      '</kbd></button><button data-action="settings">' +
-      icon(Settings) +
-      'Agent 设置<kbd>Ctrl ,</kbd></button>',
-  );
+    `<img src="terndock.png" alt=""><strong>TernDock</strong>${chat ? '<button class="center" data-action="quick-file">' + icon(Search, 14) + '<span>' + esc(base(chat.dir)) + ' · 快速打开文件</span><kbd>Ctrl P</kbd></button>' : ''}<div class="grow"></div><button id="dirty-files" data-action="dirty-files" hidden></button>`;
+  terminal.sync();
+  ide.sync();
+  rails.render(chats, historyPlugin.enabled);
   if (!$('#search input')) {
     $('#search').innerHTML =
-      icon(Search, 14) + '<input placeholder="筛选项目和对话" aria-label="筛选项目和对话">';
+      icon(Search, 14) +
+      '<input placeholder="筛选项目和对话" aria-label="筛选项目和对话"><kbd>Ctrl K</kbd>';
     $('#search input').oninput = (e) => {
       query = e.target.value;
       tree();
@@ -326,7 +379,7 @@ function chrome() {
   $('#tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   historyPlugin.sync(chat);
   $('#status').innerHTML =
-    `<b>TernDock ${version}</b>${chat && historyPlugin.enabled ? '<button data-action="git-log" title="Git 提交图 · Ctrl Shift G">' + icon(GitBranch, 14) + ' Git</button>' : ''}<span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><button data-action="agents"><i class="${agents.length ? 'ok' : ''}"></i>${agents.length} / 3 个工具已定位</button>${button('settings', Settings, '设置')}${button('refresh', RefreshCw, '重新检测工具')}`;
+    `<b>TernDock ${version}</b><span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><small>${agents.length} / 3 个工具已定位</small>${button('refresh', RefreshCw, '重新检测工具')}`;
   layout();
   inspector();
   board();
@@ -335,47 +388,42 @@ function section(key, title, content) {
   return `<details data-group="${key}" ${closedSections.has(key) ? '' : 'open'}><summary>${icon(ChevronRight, 14)}${title}</summary>${content}</details>`;
 }
 function inspector() {
-  const panel = $('#right'),
+  const panel = $('#inspector'),
     c = chat,
     version = ++fileVersion,
     scroll = panel.scrollTop;
   const links = chats.filter((t) => ['running', 'waiting'].includes(t.status)).slice(0, 10);
-  let html = `<div class="side-title">${c ? '项目资源' : '工作区概览'}<div class="grow"></div>${c ? button('reload-files', RefreshCw, '刷新 Git 和文件') : ''}${button('right', X, '收起详情')}</div>`;
+  let html = '';
   if (c) {
-    html += section(
-      'questions',
-      '待确认问题',
-      '<div id="questions"><div class="tree-hint">读取中…</div></div>',
-    );
-    html += section('git', 'Git 管理', `<div id="git"><div class="tree-hint">读取中…</div></div>`);
-    html += section(
-      'files',
-      '项目文件',
-      `<div class="file-root" title="${esc(c.dir)}">${icon(FolderOpen, 15)}<span class="file-label">${esc(base(c.dir))}</span><div class="grow"></div></div><div id="files"></div>`,
-    );
+    html = `<div id="files-tool"><div class="side-title">项目文件<div class="grow"></div>${button('new-file', FilePlus2, '新建文件')}${button('reload-files', RefreshCw, '刷新文件')}</div>
+     <div class="file-root" title="${esc(c.dir)}">${icon(FolderOpen, 15)}<span class="file-label">${esc(base(c.dir))}</span></div><div id="files"></div></div>
+     <div id="changes-tool"><div class="side-title">Git 更改<div class="grow"></div>${button('reload-files', RefreshCw, '刷新 Git 更改')}</div><div id="git"></div></div>`;
   } else {
-    html += section(
-      'counts',
-      '任务进度',
-      '<div class="info">' +
-        Object.entries(stages)
+    html = '<div class="side-title">工作区概览</div>';
+    if (chats.length)
+      html += section(
+        'counts',
+        '任务进度',
+        '<div class="info">' +
+          Object.entries(stages)
+            .map(
+              ([s, n]) =>
+                `<div class="row">${badge(s)}<strong>${chats.filter((t) => t.status === s).length}</strong></div>`,
+            )
+            .join('') +
+          '</div>',
+      );
+    if (chats.length)
+      html += section(
+        'pending',
+        '跟进列表',
+        links
           .map(
-            ([s, n]) =>
-              `<button data-action="board" class="row">${badge(s)}<strong>${chats.filter((t) => t.status === s).length}</strong></button>`,
+            (t) =>
+              `<button class="entry-link" data-action="chat" data-id="${t.id}">${logo(t.agent, 15)}<span>${esc(t.title)}</span><i class="${t.status}"></i></button>`,
           )
-          .join('') +
-        '</div>',
-    );
-    html += section(
-      'pending',
-      '跟进列表',
-      links
-        .map(
-          (t) =>
-            `<button class="entry-link" data-action="chat" data-id="${t.id}">${logo(t.agent, 15)}<span>${esc(t.title)}</span><i class="${t.status}"></i></button>`,
-        )
-        .join('') || '<div class="tree-hint">没有待跟进的任务</div>',
-    );
+          .join('') || '<div class="tree-hint">没有待跟进的任务</div>',
+      );
     html += section(
       'tools',
       '本机工具',
@@ -391,28 +439,30 @@ function inspector() {
   }
   panel.innerHTML = html;
 
+  loadInspectorTool();
   for (const d of panel.querySelectorAll('details'))
     d.ontoggle = () => {
       if (version !== fileVersion) return;
-      if (d.open && d.dataset.group === 'git') loadGit(c, version);
       if (d.open) closedSections.delete(d.dataset.group);
       else closedSections.add(d.dataset.group);
-      if (
-        d.open &&
-        d.dataset.group === 'files' &&
-        version === fileVersion &&
-        !$('#files').childElementCount
-      )
-        loadFolder($('#files'), '', 0, version, c);
     };
   panel.scrollTop = scroll;
-  loadQuestions(c?.id || null, version);
 }
-async function loadQuestions(chatId, version, target = $('#questions')) {
-  if (!target) return;
+function loadInspectorTool() {
+  if (!chat) return;
+  if (rails.selected.right === 'changes') loadGit(chat, fileVersion);
+  const files = $('#files');
+  if (rails.selected.right === 'files' && files && !files.childElementCount) {
+    loadFolder(files, '', 0, fileVersion, chat);
+  }
+}
+let questionVersion = 0;
+async function loadQuestions() {
+  const target = $('#inbox-list');
+  const version = ++questionVersion;
   try {
-    const rows = await invoke('questions', { chatId });
-    if (version !== fileVersion || !target.isConnected) return;
+    const rows = await invoke('questions', { chatId: null });
+    if (version !== questionVersion) return;
     if (target.dataset.snapshot === JSON.stringify(rows)) return;
     const focus = target.contains(document.activeElement)
       ? document.activeElement.closest('form')?.dataset.question
@@ -422,7 +472,7 @@ async function loadQuestions(chatId, version, target = $('#questions')) {
       ? rows
           .map(
             (q) =>
-              `<article class="question-card ${esc(q.status)}">${chatId ? '' : '<button class="link" data-action="chat" data-id="' + esc(q.chat_id) + '">' + esc(base(q.dir)) + ' · ' + esc(q.title) + '</button>'}<div class="question-head"><span class="question-state">${q.status === 'answered' ? '已回答' : '待回答'}</span><small>${age(q.updated)}</small></div><p>${esc(q.question)}</p>${q.status === 'answered' ? `<div class="question-answer">${esc(q.answer)}</div>` : `<form class="question-form" data-question="${esc(q.id)}"><input required maxlength="4000" value="${esc(answerDrafts.get(q.id) || '')}" placeholder="输入回答…"><button class="btn primary">回答</button></form>`}</article>`,
+              `<article class="question-card ${esc(q.status)}"><button class="link" data-action="chat" data-id="${esc(q.chat_id)}">${esc(base(q.dir))} · ${esc(q.title)}</button><div class="question-head"><span class="question-state">${q.status === 'answered' ? '已回答' : '待回答'}</span><small>${age(q.updated)}</small></div><p>${esc(q.question)}</p>${q.status === 'answered' ? `<div class="question-answer">${esc(q.answer)}</div>` : `<form class="question-form" data-question="${esc(q.id)}"><input required maxlength="4000" value="${esc(answerDrafts.get(q.id) || '')}" placeholder="输入回答…"><button class="btn primary">回答</button></form>`}</article>`,
           )
           .join('')
       : '<div class="tree-hint">暂无待确认问题</div>';
@@ -432,6 +482,7 @@ async function loadQuestions(chatId, version, target = $('#questions')) {
       if (form.dataset.question === focus) input.focus();
     }
   } catch {
+    if (version !== questionVersion) return;
     delete target.dataset.snapshot;
     target.innerHTML = '<div class="tree-hint">问题收件区暂不可用</div>';
   }
@@ -448,7 +499,7 @@ async function loadGit(c, version) {
     }
     const { entries, truncated, branch } = status;
     const branchName = branch === 'HEAD (no branch)' ? '游离 HEAD' : branch;
-    target.innerHTML = `<div class="git-summary row">${icon(GitBranch, 14)}<span class="file-label" title="${esc(branchName)}">${esc(branchName)}</span><div class="grow"></div><small>${entries.length || truncated ? entries.length + (truncated ? '+' : '') + ' 个变更' : '工作区干净'}</small>${historyPlugin.enabled ? button('git-log', History, '查看 Git 提交图 · Ctrl Shift G') : ''}</div><div class="changes"></div>`;
+    target.innerHTML = `<div class="git-summary row">${icon(GitBranch, 14)}<span class="file-label" title="${esc(branchName)}">${esc(branchName)}</span><div class="grow"></div><small>${entries.length || truncated ? entries.length + (truncated ? '+' : '') + ' 个变更' : '工作区干净'}</small></div><div class="changes"></div>`;
     const list = target.querySelector('.changes');
     const conflict = (xy) => ['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(xy);
     for (const [label, items, cached] of [
@@ -598,6 +649,7 @@ function highlightPreview() {
 const pane = $('#preview');
 function closePreview(focus = true) {
   if (!preview) return;
+  ide.unmount();
   preview = null;
   highlightPreview();
   pane.hidden = true;
@@ -648,7 +700,8 @@ async function compare(path, labels, fetchPatch) {
     body.innerHTML = '<div class="tree-hint">' + esc(e) + '</div>';
   }
 }
-async function previewFile(c, path, mode = 'file') {
+async function previewFile(c, path, mode = 'file', location = {}) {
+  if (!chat || chat.dir !== c.dir) return;
   if (mode === 'new')
     return compare(path, ['未跟踪 · 空文件', '工作区'], async () => {
       const result = await invoke('read_file', { id: c.id, relative: path });
@@ -664,10 +717,11 @@ async function previewFile(c, path, mode = 'file') {
     return compare(path, mode === 'cached' ? ['HEAD', '暂存区'] : ['暂存区', '工作区'], () =>
       invoke('git_file', { id: c.id, relative: path, action: mode }),
     );
+  ide.unmount();
   const request = (preview = { path, mode });
   highlightPreview();
   pane.hidden = false;
-  lastSide = 'right';
+  lastSide = location.edit && rails.selected.left === 'find' ? 'left' : 'right';
   layout();
   view.inert = false;
   const label = '只读预览';
@@ -677,6 +731,7 @@ async function previewFile(c, path, mode = 'file') {
   try {
     const result = await invoke('read_file', { id: c.id, relative: path });
     if (preview !== request) return;
+    if (ide.attach(c, path, result, location)) return;
     const { content, image, binary, truncated } = result;
     if (image) {
       const img = new Image();
@@ -904,7 +959,10 @@ async function startIn(dir, agent, initial = '') {
   homeDir = dir;
   lastAgent = agent;
   if (initial) drafts.set(c.id, initial);
-  if (initial === idea) idea = '';
+  if (initial === idea) {
+    idea = '';
+    drafts.delete('home');
+  }
   await go(c.id);
   return c.id;
 }
@@ -915,12 +973,10 @@ function home() {
   const dir = homeDir || projects()[0] || '';
   view.innerHTML = `<section class="launch"><div class="wordmark"><img src="terndock.png" alt=""><h1>TernDock</h1><svg class="flight" viewBox="0 0 460 92" preserveAspectRatio="none">${flight}</svg></div>
  <div class="composer"><textarea id="idea" placeholder="描述任务，开始新对话…" aria-label="新任务">${esc(idea)}</textarea>
- <div class="row">${agentButton('home-agent', lastAgent)}${modelButton('home-model', defaultModel(lastAgent))}${button('settings', Settings, '配置当前 Agent', 'ico agent-pref')}
+ <div class="row">${agentButton('home-agent', lastAgent)}${modelButton('home-model', defaultModel(lastAgent))}
  <button id="open-folder" class="btn" title="${esc(dir || '选择项目文件夹')}">${icon(FolderOpen, 15)}<span>${dir ? esc(base(dir)) : '选择项目'}</span>${icon(ChevronDown, 13)}</button>
  <div class="grow"></div><button class="send" id="begin" title="开始对话">${icon(ArrowUp, 17)}</button></div></div>
- <h3>快速开始</h3>
- <button class="recent-link" data-action="open">${icon(FolderOpen)}打开项目文件夹<kbd>Ctrl O</kbd></button>
- <button class="recent-link" data-action="board">${icon(Columns3)}查看任务看板<kbd>Ctrl Shift B</kbd></button>
+ <div class="home-hints"><span><kbd>Ctrl O</kbd> 打开项目</span><span><kbd>Ctrl N</kbd> 新对话</span><span><kbd>Ctrl ,</kbd> 设置</span></div>
  ${
    chats.length
      ? '<h3>最近对话</h3>' +
@@ -934,9 +990,10 @@ function home() {
      : ''
  }
  </section>`;
-  addPromptMenu();
+
   $('#idea').oninput = (e) => {
     idea = e.target.value;
+    drafts.set('home', idea || undefined);
   };
   bindModel($('#home-model'), lastAgent, defaultModel(lastAgent), (value) => {
     homeModels[lastAgent] = value;
@@ -998,9 +1055,7 @@ function board() {
     ]),
   );
   const rows = chats.filter((c) => !filter || c.dir === filter);
-  const pending = rows.reduce((n, c) => n + (c.pending || 0), 0);
   panel.innerHTML = `<section class="board"><div class="row board-head">${icon(Columns3, 16)}<h2>任务看板</h2><small>${rows.length} 项</small>${selector()}<div class="grow"></div>
-    ${pending ? `<button class="pending-link" data-action="inbox">${pending} 个待确认</button>` : ''}
     <button class="btn primary" data-action="board-add">${icon(Plus, 14)}新任务</button>${button('board-close', X, '收起看板 · Esc')}</div>
     <div class="columns">${Object.entries(stages)
       .map(([stage, label]) => {
@@ -1049,13 +1104,13 @@ async function moveTask(id, status) {
   }
 }
 function boardVisibility(show) {
-  if (show) historyPlugin.close();
+  if (show) {
+    historyPlugin.close();
+    terminal.hide();
+  }
   panel.hidden = !show;
   document.body.classList.toggle('with-board', show);
-  for (const b of document.querySelectorAll('#navigation [data-action=board]')) {
-    b.classList.toggle('on', show);
-    b.setAttribute('aria-expanded', String(show));
-  }
+  rails.sync();
 }
 function openBoard() {
   if (!panel.hidden) return closeBoard();
@@ -1072,7 +1127,9 @@ let syncing = false,
 
 // A SQLite trigger queues only new transitions to done, including external MCP writes.
 // Share a pending promise so a poll and a click never archive the same phase twice.
-const archiving = new Map();
+const archiving = new Map(),
+  failedArchives = new Map();
+let archiveTail = Promise.resolve();
 async function archiveCompleted(id) {
   const c = await invoke('history', { id });
   if (c.status !== 'done' || !c.messages.length) return;
@@ -1093,17 +1150,22 @@ async function overview() {
   const data = await invoke('overview');
   const pending = data.chats.filter((c) => c.auto_pending && !c.pending && c.status === 'done');
   if (!pending.length) return data;
-  for (const { id } of pending) {
-    if (!archiving.has(id))
-      archiving.set(
-        id,
-        archiveCompleted(id)
-          .catch((e) => notify('未能自动归档 · ' + e))
-          .finally(() => archiving.delete(id)),
-      );
-    await archiving.get(id);
+  for (const { id, updated } of pending) {
+    if (archiving.has(id) || failedArchives.get(id) === updated) continue;
+    // Serialize Git reads in the background. Navigation never waits for snapshots.
+    archiveTail = archiveTail
+      .then(() => archiveCompleted(id))
+      .catch((e) => {
+        failedArchives.set(id, updated);
+        notify('未能自动归档 · ' + e);
+      })
+      .finally(() => {
+        archiving.delete(id);
+        setTimeout(guard(syncTasks), 0);
+      });
+    archiving.set(id, archiveTail);
   }
-  return invoke('overview');
+  return data;
 }
 async function syncTasks() {
   if (syncing) {
@@ -1119,17 +1181,27 @@ async function syncTasks() {
     if (chat && latest && !jobs.has(route)) {
       chat.updated = latest.updated;
       if (
+        (latest.notes_revision || 0) !== (chat.notes_revision || 0) ||
         (latest.archive_count || 0) > (chat.archive_count || 0) ||
         (chat.status === 'running' && latest.status !== 'running')
       ) {
+        if ((latest.notes_revision || 0) !== (chat.notes_revision || 0)) contexts.delete(route);
         await go(route);
         return;
       }
     }
     if (peer.task && !jobs.has(peer.task.id)) {
       const other = data.chats.find((t) => t.id === peer.task.id);
-      if (other && (peer.task.updated !== other.updated || peer.task.status !== other.status))
+      if (
+        other &&
+        (peer.task.updated !== other.updated ||
+          peer.task.status !== other.status ||
+          (peer.task.notes_revision || 0) !== (other.notes_revision || 0))
+      ) {
+        if ((peer.task.notes_revision || 0) !== (other.notes_revision || 0))
+          contexts.delete(other.id);
         await refreshPeer(other.id);
+      }
     }
     if (gen !== generation) return;
     if (chat && latest && latest.status !== chat.status && !jobs.has(route)) {
@@ -1151,16 +1223,9 @@ async function syncTasks() {
       if (!chat) inspector();
       $('#status > span').textContent =
         `${projects().length} 个项目 · ${chats.length} 个对话 · ${chats.filter((c) => c.status === 'running').length} 个执行中`;
-      $('#navigation [data-action=board] kbd').textContent = chats.filter(
-        (c) => c.status !== 'done',
-      ).length;
-      $('#navigation [data-action=inbox] kbd').textContent = chats.reduce(
-        (n, c) => n + (c.pending || 0),
-        0,
-      );
+      rails.render(chats, historyPlugin.enabled);
     }
-    await loadQuestions(chat?.id || null, fileVersion);
-    if (modal.open && $('#inbox-list')) await loadQuestions(null, fileVersion, $('#inbox-list'));
+    if (rails.selected.right === 'inbox') await loadQuestions();
   } finally {
     syncing = false;
     if (resync) {
@@ -1265,7 +1330,10 @@ function newChat(p = lastAgent, initial = '') {
     const c = await invoke('create', { dir, agent: p, model: defaultModel(p) });
     modal.close();
     query = '';
-    if (initial === idea) idea = '';
+    if (initial === idea) {
+      idea = '';
+      drafts.delete('home');
+    }
     if (!panel.hidden && filter) filter = dir;
     if (initial) drafts.set(c.id, initial);
     await go(c.id);
@@ -1281,7 +1349,7 @@ function message(m) {
   if (m.role === 'handoff')
     return `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}交接给 ${names[m.agent]} · ${m.text.length} 字符</summary><pre>${esc(m.text)}</pre></details>`;
   if (m.role === 'error')
-    return `<div class="failure">${icon(TriangleAlert)}<span>${/\b50[234]\b/.test(m.text) ? '模型服务暂不可用，请检查服务商或稍后重试。 ' : ''}${esc(m.text)}</span><button class="link" data-action="settings" data-agent="${esc(m.agent)}">检查设置</button></div>`;
+    return `<div class="failure">${icon(TriangleAlert)}<details><summary>${esc(diagnose(m.text))}</summary><code>${esc(m.text)}</code></details><button class="link" data-action="settings" data-agent="${esc(m.agent)}">检查设置</button></div>`;
   return `<article class="${m.role}"><b>${m.role === 'user' ? '我' : logo(m.agent) + names[m.agent]}</b><div class="body">${m.role === 'user' ? esc(m.text) : md.render(m.text)}</div></article>`;
 }
 function conversationIntro(c, taskTitle) {
@@ -1300,29 +1368,56 @@ function conversationIntro(c, taskTitle) {
     ${taskTitle ? '' : `<div class="row suggestions">${suggestions.map((s) => `<button class="btn" data-action="suggest">${s}</button>`).join('')}</div>`}
   </div>`;
 }
+function historyChunk(c, start, end) {
+  return (
+    (start
+      ? '<button class="link older" data-older="' +
+        start +
+        '">加载更早的消息 · 还有 ' +
+        start +
+        ' 条</button>'
+      : '') +
+    c.messages
+      .slice(start, end)
+      .map((m, i) => '<div id="msg-' + (start + i) + '">' + message(m) + '</div>')
+      .join('')
+  );
+}
+function bindCopies(host) {
+  for (const block of host.querySelectorAll('.body pre')) {
+    const copy = document.createElement('button');
+    copy.innerHTML = icon(Clipboard, 14);
+    copy.title = '复制代码';
+    copy.onclick = guard(async () => {
+      await navigator.clipboard.writeText(block.querySelector('code').textContent);
+      notify('已复制');
+    });
+    block.append(copy);
+  }
+}
 function conversation(c = chat, host = view) {
   host.task = c;
   host.classList.add('chat');
   const $ = (s) => host.querySelector(s.startsWith('#') ? '[data-part="' + s.slice(1) + '"]' : s);
   const running = jobs.has(c.id) || c.status === 'running';
-  const selectedModel = c.models?.[c.agent] || '默认模型';
   const transfer = contexts.get(c.id) ?? handoff(c);
+  const offset = Math.max(0, c.messages.length - 80);
   const failed = c.messages.at(-1)?.role === 'error';
   const taskTitle = !c.messages.length && c.title !== '新对话' ? c.title : '';
   // A title is a placeholder draft until the user actually edits the prompt.
   const prompt = drafts.get(c.id) ?? (c.archive_count ? '' : taskTitle);
-  host.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><span class="model-chip" title="当前模型">${logo(c.agent, 14)}<span>${esc(selectedModel)}</span></span><div class="grow"></div>${badge(c.status)}
- ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${c.messages.length ? button('archive', Archive, '归档并继续 · /archive') : ''}${button('options', Ellipsis, '对话选项')}` : ''}</div>
- <div id="scroll"><section id="messages">${c.archive_count && c.messages.length ? `<button class="phase-divider" data-action="history">${icon(History, 14)}已归档 ${c.archive_count} 个阶段 · 查看历史</button>` : ''}${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : conversationIntro(c, taskTitle)}
+  host.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" title="${esc(c.title)}" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><div class="grow"></div>${badge(c.status)}
+ ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${button('options', Ellipsis, '对话选项')}` : ''}</div>
+ <div id="scroll"><section id="messages">${c.archive_count && c.messages.length ? `<button class="phase-divider" data-action="history">${icon(History, 14)}已归档 ${c.archive_count} 个阶段 · 查看历史</button>` : ''}${c.messages.length ? historyChunk(c, offset, c.messages.length) : conversationIntro(c, taskTitle)}
  ${running ? '<article id="live"><b></b><div class="body"></div></article>' : failed ? '<button class="link" data-action="retry">重新编辑上一条消息</button>' : ''}</section></div>
  <section id="bottom"><div class="composer">
- ${!running && transfer ? `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}发送时交接给 ${names[c.agent]} · <span id="count">${transfer.length}</span> 字符 · 查看或编辑</summary><textarea id="context" maxlength="12000">${esc(transfer)}</textarea><button class="link" data-action="clear">不携带交接内容</button></details>` : ''}
+ ${!running && transfer ? `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}发送时交接给 ${names[c.agent]} · <span id="count">${transfer.length}</span> 字符 · ${c.notes?.length > 8000 && c.sessions[c.agent]?.notes_revision !== c.notes_revision ? '约定过长，请整理' : '查看或编辑'}</summary><textarea id="context" maxlength="12000">${esc(transfer)}</textarea><button class="link" data-action="clear">不携带交接内容</button></details>` : ''}
  <div id="local-commands" hidden><button data-action="archive">${icon(Archive, 15)}/archive<small>归档并继续</small></button><button data-action="history">${icon(History, 15)}/history<small>查看归档历史</small></button></div>
  <textarea id="prompt" placeholder="${running ? '可以先写下一条消息…' : '输入任务，或键入 / 查看指令'}" rows="2">${esc(prompt)}</textarea>
  <div class="row">${agentButton('agent', c.agent, running)}${modelButton('model', c.models?.[c.agent], running)}
- <button class="ico agent-pref" title="配置当前 Agent" aria-label="配置当前 Agent" data-action="settings">${icon(Settings, 15)}</button><small>${running ? '执行中' : !agents.includes(c.agent) ? agentNote(c.agent) : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>
+ <small>${running ? '执行中' : !agents.includes(c.agent) ? agentNote(c.agent) : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>${usageLabel(c)}
  ${running ? button('stop', Square, '停止执行', 'send stop') : button('send', ArrowUp, '发送', 'send')}</div></div></section></div>`;
-  addPromptMenu(host);
+
   for (const el of host.querySelectorAll('[id]')) el.dataset.part = el.id;
   namePane(host, host === view);
   const input = $('#prompt');
@@ -1331,6 +1426,12 @@ function conversation(c = chat, host = view) {
   function updateInput() {
     if (suggestions) suggestions.hidden = !!input.value.trim();
     const prefix = input.value.trim();
+    if (failed && !contexts.has(c.id) && $('#context')) {
+      const next = handoff(c, prefix);
+      $('#context').value = next;
+      $('#count').textContent = next.length;
+      $('.composer .transfer').hidden = !next;
+    }
     for (const b of commands.children)
       b.hidden =
         !prefix ||
@@ -1393,19 +1494,31 @@ function conversation(c = chat, host = view) {
       await edit('agent', lastAgent, c.id);
     }),
   );
-  for (const block of host.querySelectorAll('.body pre')) {
-    const copy = document.createElement('button');
-    copy.innerHTML = icon(Clipboard, 14);
-    copy.title = '复制代码';
-    copy.onclick = guard(async () => {
-      await navigator.clipboard.writeText(block.querySelector('code').textContent);
-      notify('已复制');
-    });
-    block.append(copy);
-  }
+  const messages = $('#messages');
+  bindCopies(messages);
+  messages.onclick = (e) => {
+    const more = e.target.closest('[data-older]');
+    if (!more) return;
+    const end = Number(more.dataset.older),
+      start = Math.max(0, end - 80);
+    const sc = $('#scroll'),
+      before = sc.scrollHeight,
+      top = sc.scrollTop;
+    const group = document.createElement('div');
+    group.innerHTML = historyChunk(c, start, end);
+    bindCopies(group);
+    more.replaceWith(group);
+    sc.scrollTop = top + sc.scrollHeight - before;
+  };
   paintLive(host);
   $('#scroll').scrollTop = $('#scroll').scrollHeight;
-  if (!running && host === view && !modal.open) input.focus({ preventScroll: true });
+  if (
+    !running &&
+    host === view &&
+    !modal.open &&
+    !document.activeElement?.closest('.cm-editor,#terminal-panel,#find-panel')
+  )
+    input.focus({ preventScroll: true });
 }
 function paintLive(host = view) {
   const live = host.querySelector('[data-part="live"]'),
@@ -1639,6 +1752,12 @@ async function go(next) {
   }
   if (filter && !projects().includes(filter)) filter = '';
   if (!agents.includes(lastAgent) && agents.length) lastAgent = agents[0];
+  if (gen === 1) {
+    const layout = drafts.get('layout');
+    const valid = (id) => chats.some((c) => c.id === id);
+    tabs = Array.isArray(layout?.tabs) ? layout.tabs.filter(valid) : [];
+    if (valid(layout?.route)) next = layout.route;
+  }
   const current = chats.find((c) => c.id === next);
   const detail = current ? await invoke('history', { id: next }) : null;
   if (gen !== generation) return;
@@ -1715,8 +1834,17 @@ async function send() {
   const c = chat,
     id = c.id,
     text = $('#prompt').value.trim(),
-    context = contexts.get(id) ?? handoff(c);
+    context = contexts.get(id) ?? $('#context')?.value ?? '';
   if (!text || jobs.has(id)) return;
+  if (
+    c.notes?.length > 8000 &&
+    c.sessions[c.agent]?.notes_revision !== c.notes_revision &&
+    !contexts.has(id) &&
+    !localCommand(text)
+  ) {
+    notify('任务约定超过 8000 字符，请整理约定或手动编辑本次交接。');
+    return;
+  }
   if (localCommand(text)) return runLocal(localCommand(text));
   jobs.set(id, { activity: '正在启动', text: '' });
   drafts.delete(id);
@@ -1737,9 +1865,26 @@ async function send() {
   chrome();
   conversation();
   try {
-    await invoke('send', { id, text, context, events });
+    const sent = await invoke('send', {
+      id,
+      text,
+      context,
+      notesRevision: c.notes_revision || 0,
+      events,
+    });
+    const last = sent?.messages?.at(-1);
+    if (last && !/已停止/.test(last.text) && (last.role === 'error' || last.role === 'assistant'))
+      health.set(c.agent, {
+        label: last.role === 'error' ? '上次失败' : '上次成功',
+        detail:
+          last.role === 'error'
+            ? diagnose(last.text)
+            : '最近一次请求成功 · ' + (c.models?.[c.agent] || '默认模型'),
+        ok: last.role === 'assistant',
+      });
   } catch (e) {
-    drafts.set(id, text);
+    if (drafts.get(id) === undefined) drafts.set(id, text);
+    if (!String(e).includes('任务约定已更新')) contexts.set(id, context);
     notify(String(e));
   } finally {
     jobs.delete(id);
@@ -1842,6 +1987,14 @@ document.addEventListener('contextmenu', (e) => {
   };
   const selection = window.getSelection()?.toString();
   const menu = (items) => showMenu(e, items);
+  const rail = target.closest('.tool-rail');
+  if (rail) {
+    const tool = target.closest('.rail-tool');
+    return menu([
+      ...rails.placementMenu(tool?.dataset.action),
+      ['管理插件', Puzzle, () => settingsDialog('tools')],
+    ]);
+  }
   const task = target.closest('[data-tab-id],.leaf,.card');
   const project = target.closest('.tree-entry');
   const file = target.closest('.file-row,.git-entry,.preview-bar,#reader');
@@ -1947,6 +2100,9 @@ document.addEventListener('contextmenu', (e) => {
       selection && target.closest('#reader') && ['复制所选内容', Clipboard, () => copy(selection)],
       ...(!folder ? historyPlugin.actions(target, path) : []),
       folder
+        ? ['在此新建文件', FilePlus2, () => ide.create(path)]
+        : ['编辑文件', Pencil, () => previewFile(chat, path, 'file', { edit: true })],
+      folder
         ? [
             file.getAttribute('aria-expanded') === 'true' ? '折叠目录' : '展开目录',
             Folder,
@@ -2001,6 +2157,7 @@ document.addEventListener('contextmenu', (e) => {
   ]);
 });
 function confirmRemoval() {
+  if (ide.hasDrafts(chat.dir)) return ide.listDrafts();
   const id = route;
   dialog(
     '删除本地对话？',
@@ -2014,11 +2171,14 @@ function dialog(title, content) {
 async function settingsDialog(preferred = chat?.agent || lastAgent) {
   const data = await invoke('settings_get');
   const cfg = data.settings;
-  const pages = { ...names, tools: '任务与插件', updates: '版本更新' };
+  const pages = { ...names, appearance: '外观', tools: '任务与插件', updates: '版本更新' };
   const form = document.createElement('form');
   form.id = 'settings-form';
   const q = (s) => form.querySelector(s);
-  const label = (id) => (names[id] ? logo(id, 17) : icon(id === 'tools' ? Puzzle : Download, 16));
+  const label = (id) =>
+    names[id]
+      ? logo(id, 17)
+      : icon({ appearance: Palette, tools: Puzzle, updates: Download }[id], 16);
   const providers = Object.entries(names)
     .map(([id, name]) => {
       const value = cfg.providers[id];
@@ -2026,7 +2186,7 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       const path = state?.path || '未找到 CLI，请选择本机可执行文件';
       return `<section data-page="${id}" hidden>
       <div class="pref-heading row">${logo(id, 26)}<h2>${name}</h2><div class="grow"></div><label class="pref-enable">启用<input type="checkbox" data-provider-enabled="${id}" ${value.enabled ? 'checked' : ''}></label></div>
-      <div class="probe-box"><div class="row"><span class="state" data-status-text="${id}"></span><div class="grow"></div><button type="button" class="btn" data-probe="${id}">${icon(RefreshCw, 13)}检测启动</button></div><code data-resolved="${id}">${esc(path)}</code></div>
+      <div class="probe-box"><div class="row"><span class="state" data-status-text="${id}"></span><div class="grow"></div><button type="button" class="btn" data-probe="${id}">${icon(RefreshCw, 13)}检测启动</button><button type="button" class="btn" data-connect="${id}">测试连接</button></div><code data-resolved="${id}">${esc(path)}</code><div class="connection-confirm" hidden>将使用下方模型在临时目录发送一次简短请求，可能消耗额度。<button class="btn" type="button">确认测试</button></div></div>
       <label class="pref-field" for="exe-${id}">CLI 路径</label>
       <div class="row"><input id="exe-${id}" data-provider-executable="${id}" placeholder="自动查找，或填写文件、目录的绝对路径" value="${esc(value.executable)}"><button type="button" class="btn" data-browse="${id}">${icon(FolderOpen, 14)}浏览</button><button type="button" class="ico" data-auto="${id}" title="恢复自动查找">${icon(RotateCcw, 15)}</button></div>
       <div class="pref-field row"><label for="default-${id}">默认模型</label><div class="grow"></div><button type="button" class="link" data-catalog="${id}">${icon(RefreshCw, 12)}刷新模型</button></div>
@@ -2040,19 +2200,25 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
   form.innerHTML = `<nav><h2>设置</h2><h3>Agent 配置</h3>${Object.entries(pages)
     .map(
       ([id, name]) =>
-        `${id === 'tools' ? '<h3>工作区</h3>' : ''}<button type="button" data-pref="${id}">${label(id)}${name}${names[id] ? `<i data-dot="${id}"></i>` : ''}</button>`,
+        `${id === 'appearance' ? '<h3>工作区</h3>' : ''}<button type="button" data-pref="${id}">${label(id)}${name}${names[id] ? `<i data-dot="${id}"></i>` : ''}</button>`,
     )
     .join('')}<div class="grow"></div><small>TernDock · ${version}</small></nav>
-    <div class="pref-main">${providers}
+    <div class="pref-main">${providers}${appearancePage(icon)}
     <section data-page="tools" hidden><h2>任务与插件</h2><label class="pref-enable">自动接入任务 MCP<input id="task-mcp" type="checkbox" ${cfg.task_mcp !== false ? 'checked' : ''}></label>
     <p>Codex 和 Claude Code 可以更新当前任务、提出问题和读取回答。Antigravity 使用原生会话。此设置不会修改 CLI 的全局配置。</p>
     <label class="pref-enable">任务完成后自动归档<input id="auto-archive" type="checkbox" ${cfg.auto_archive !== false ? 'checked' : ''}></label>
-    <p>标记完成时保存本地摘要、原始对话和 Git 快照，不调用模型。普通回复结束不会触发。</p>
-    <h3>插件</h3><code>${esc(data.plugin_root)}</code><p>内置插件随应用提供。外部插件可插入快捷指令，不会执行第三方命令。</p>
-    ${data.plugins.map((p) => `<label class="pref-enable">${p.kind === 'builtin' ? '内置 · ' : ''}${esc(p.name)} · ${esc(p.version)}<input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
+    <p>标记完成时保存本地摘要和原始对话，不调用模型。普通回复结束不会触发。</p>
+    <label class="pref-enable">自动归档时保存 Git 快照<input id="archive-git" type="checkbox" ${cfg.archive_git !== false ? 'checked' : ''}></label>
+    <p>可能包含同一目录下其他任务的修改。手动归档可单独选择。</p>
+    <h3>本地数据</h3>
+    <div class="row"><strong>备份工作区</strong><div class="grow"></div><button class="btn" type="button" id="backup-workspace">选择保存位置</button></div>
+    <p>导出对话、问题、归档与已保存的设置，不包含项目文件、未发送草稿和插件文件。备份未加密，请妥善保管。</p><code id="backup-result" role="status"></code>
+    <h3>插件</h3><code>${esc(data.plugin_root)}</code><p>右键工具栏中的插件图标可调整位置。外部插件支持文本面板和快捷指令，不会执行第三方命令。</p>
+    ${data.plugins.map((p) => `<label class="pref-enable">${p.kind === 'builtin' ? '内置 · ' : ''}${esc(p.name)} · ${esc(p.version)}<small class="plugin-place">${rails.positionLabel(p)}</small><input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
     <section data-page="updates" hidden><h2>版本更新</h2><p>当前版本 ${version} · GitHub Releases</p><label class="pref-enable">启动时检查更新<input type="checkbox" id="auto-update" ${cfg.auto_update ? 'checked' : ''}></label><label class="pref-field" for="update-repo">更新仓库</label><input id="update-repo" value="${esc(cfg.update_repo)}"><label class="pref-field" for="update-channel">更新通道</label><select id="update-channel"><option value="stable">稳定版</option><option value="beta">含测试版</option></select><div class="pref-field row"><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><span id="update-result"></span></div></section></div>
     <footer class="row"><span role="status" id="pref-result"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary" type="submit">${icon(Check, 15)}保存设置</button></footer>`;
   modal.replaceChildren(form);
+  const readAppearance = bindAppearance(form, modal);
   const feedback = q('#pref-result');
   const show = (id) => {
     for (const el of form.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== id;
@@ -2062,6 +2228,21 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
   };
   q('#update-channel').value = cfg.update_channel;
   for (const b of form.querySelectorAll('[data-pref]')) b.onclick = () => show(b.dataset.pref);
+  const backup = q('#backup-workspace');
+  backup.onclick = async () => {
+    const result = q('#backup-result');
+    backup.disabled = true;
+    try {
+      const folder = await open({ directory: true, multiple: false, title: '选择工作区备份位置' });
+      if (!folder) return;
+      result.textContent = '正在备份并校验…';
+      result.textContent = '已备份 · ' + (await invoke('backup_workspace', { folder }));
+    } catch (e) {
+      result.textContent = '备份失败 · ' + String(e);
+    } finally {
+      backup.disabled = false;
+    }
+  };
   const lists = structuredClone(modelLists);
   for (const id of Object.keys(names)) {
     const path = q('#exe-' + id),
@@ -2071,6 +2252,8 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       info = q('[data-resolved="' + id + '"]'),
       dot = q('[data-dot="' + id + '"]');
     const initial = agentStatus.find((x) => x.id === id);
+    const connect = q('[data-connect="' + id + '"]');
+    const confirm = connect.closest('.probe-box').querySelector('.connection-confirm');
     let epoch = 0;
     const mark = (text, ok = false) => {
       status.textContent = enabled.checked ? text : '已停用';
@@ -2078,14 +2261,23 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
     };
     const reset = () => {
       epoch++;
+      confirm.hidden = true;
+      connect.disabled = !enabled.checked;
       const original = path.value.trim() === cfg.providers[id].executable;
       info.textContent = original
         ? initial?.path || '未找到 CLI，请选择可执行文件'
         : path.value.trim() || '将从系统路径自动查找';
+      const last = original && initial?.found && health.get(id);
       mark(
-        original ? (initial?.found ? '已定位 · 尚未测试' : '未找到 CLI') : '路径已修改 · 请检测',
-        original && initial?.found,
+        last?.detail ||
+          (original
+            ? initial?.found
+              ? '已定位 · 尚未测试'
+              : '未找到 CLI'
+            : '路径已修改 · 请检测'),
+        !!last?.ok,
       );
+      if (last?.path) info.textContent = last.path;
     };
     enabled.onchange = path.oninput = reset;
     reset();
@@ -2103,10 +2295,41 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       for (const b of chips.children)
         b.onclick = () => {
           model.value = b.title;
+          reset();
           renderModels();
         };
     };
-    model.oninput = renderModels;
+    connect.onclick = () => {
+      confirm.hidden = !confirm.hidden;
+    };
+    confirm.querySelector('button').onclick = async () => {
+      const token = ++epoch;
+      confirm.hidden = true;
+      connect.disabled = true;
+      mark('正在测试连接…');
+      const chosen = model.value.trim();
+      const custom = path.value.trim();
+      try {
+        await invoke('test_connection', { provider: id, executable: custom, model: chosen });
+        if (token !== epoch) return;
+        const detail = '连接成功 · ' + (chosen || '默认模型');
+        mark(detail, true);
+        if (custom === cfg.providers[id].executable)
+          health.set(id, { label: '连接成功', detail, ok: true });
+      } catch (e) {
+        if (token !== epoch) return;
+        mark(diagnose(e));
+        info.textContent = String(e).slice(0, 650);
+        if (custom === cfg.providers[id].executable)
+          health.set(id, { label: '连接失败', detail: diagnose(e), ok: false });
+      } finally {
+        connect.disabled = !enabled.checked;
+      }
+    };
+    model.oninput = () => {
+      reset();
+      renderModels();
+    };
     renderModels();
     q('[data-browse="' + id + '"]').onclick = async () => {
       try {
@@ -2146,7 +2369,16 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
             lists[id] = result.models;
             renderModels();
             mark('已读取 ' + lists[id].length + ' 个模型', true);
-          } else mark('启动正常 · ' + result.version, true);
+          } else {
+            mark('启动正常 · ' + result.version, true);
+            if (path.value.trim() === cfg.providers[id].executable && !health.has(id))
+              health.set(id, {
+                label: '启动正常',
+                detail: '启动正常 · ' + result.version + ' · 账号未验证',
+                path: result.path,
+                ok: true,
+              });
+          }
         } catch (e) {
           if (token === epoch) {
             mark(catalog ? '读取失败' : '启动失败');
@@ -2158,15 +2390,39 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       };
     }
   }
+  // Keep the live conversation and its scroll/focus intact on appearance-only saves.
+  const otherFields = () =>
+    JSON.stringify(
+      [...form.querySelectorAll('input:not([type=radio]),select')].map((el) =>
+        el.type === 'checkbox' ? el.checked : el.value,
+      ),
+    );
+  const initialFields = otherFields();
+  const initialLists = JSON.stringify(lists);
   form.onsubmit = async (e) => {
     e.preventDefault();
     const save = q('[type=submit]');
+    if (save.disabled) return;
     save.disabled = true;
     try {
       const next = structuredClone(cfg);
+      next.appearance = readAppearance();
+      if (
+        initialFields === otherFields() &&
+        JSON.stringify(lists) === initialLists &&
+        (next.appearance.theme !== cfg.appearance?.theme ||
+          next.appearance.accent !== cfg.appearance?.accent)
+      ) {
+        await invoke('appearance_save', { appearance: next.appearance });
+        setAppearance(next.appearance);
+        modal.close();
+        notify('外观已保存');
+        return;
+      }
       next.auto_update = q('#auto-update').checked;
       next.task_mcp = q('#task-mcp').checked;
       next.auto_archive = q('#auto-archive').checked;
+      next.archive_git = q('#archive-git').checked;
       next.update_channel = q('#update-channel').value;
       next.update_repo = q('#update-repo').value.trim();
       if (!/^[\w.-]+\/[\w.-]+$/.test(next.update_repo)) {
@@ -2188,7 +2444,9 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
         }
       }
       await invoke('settings_save', { settings: next });
+      setAppearance(next.appearance);
       for (const id of Object.keys(names)) {
+        if (cfg.providers[id].executable !== next.providers[id].executable) health.delete(id);
         if (cfg.providers[id].default_model !== next.providers[id].default_model)
           delete homeModels[id];
         modelLists[id] = lists[id];
@@ -2204,7 +2462,7 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       save.disabled = false;
     }
   };
-  show(names[preferred] ? preferred : 'codex');
+  show(Object.hasOwn(pages, preferred) ? preferred : 'codex');
   if (!modal.open) modal.showModal();
 }
 async function checkLatestUpdate(startup) {
@@ -2221,16 +2479,18 @@ async function checkLatestUpdate(startup) {
       .join('/');
     const response = await fetch(
       `https://api.github.com/repos/${encodedRepo}/releases${beta ? '' : '/latest'}`,
-      { headers: { Accept: 'application/vnd.github+json' } },
+      { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(12000) },
     );
     if (response.status === 404) throw Error('未找到公开仓库或可用版本');
     if (!response.ok) throw Error('GitHub 暂时不可用');
     const payload = await response.json();
-    const release = beta ? payload.find((r) => !r.draft) : payload;
+    const release = beta
+      ? payload
+          .filter((r) => !r.draft && r.tag_name)
+          .reduce((best, r) => (!best || newerVersion(r.tag_name, best.tag_name) ? r : best), null)
+      : payload;
     if (!release?.tag_name) throw Error('没有找到发布版本');
-    const current = String(version).replace(/^v/, '');
-    const newer =
-      release.tag_name.replace(/^v/, '').localeCompare(current, 'en', { numeric: true }) > 0;
+    const newer = newerVersion(release.tag_name, version, beta);
     if (startup) {
       if (newer) notify('发现 ' + release.tag_name + '，打开设置 → 版本更新查看');
       return;
@@ -2248,7 +2508,20 @@ document.addEventListener(
     const b = e.target.closest('[data-action]');
     if (!b) return;
     const { action, id, agent } = b.dataset;
+    if (rails.handle(action)) return;
     switch (action) {
+      case 'terminal':
+        await terminal.toggle();
+        break;
+      case 'quick-file':
+        ide.search('file');
+        break;
+      case 'dirty-files':
+        ide.listDrafts();
+        break;
+      case 'new-file':
+        ide.create();
+        break;
       case 'home':
         closeBoard();
         query = '';
@@ -2267,6 +2540,7 @@ document.addEventListener(
         closeBoard();
         break;
       case 'refresh':
+        failedArchives.clear();
         await invoke('refresh_agents');
         await go(route);
         await refreshConfiguredModels();
@@ -2302,14 +2576,6 @@ document.addEventListener(
         newChat(agent || lastAgent, route === 'home' ? idea : '');
         break;
 
-      case 'search':
-        toggle('left', true);
-        $('#search input').select();
-        break;
-      case 'left':
-      case 'right':
-        toggle(action);
-        break;
       case 'folder':
         if (folded.has(b.dataset.root)) folded.delete(b.dataset.root);
         else folded.add(b.dataset.root);
@@ -2349,6 +2615,7 @@ document.addEventListener(
             ? chat.messages.findLast((m) => m.role === 'user')?.text || ''
             : b.textContent;
         $('#prompt').oninput();
+        if (action === 'retry' && !contexts.has(route)) conversation();
         $('#prompt').focus();
         break;
       case 'send':
@@ -2381,19 +2648,10 @@ document.addEventListener(
           guard(edit)('title', $('#rename input').value);
         };
         break;
-      case 'agents':
       case 'settings':
         await settingsDialog(agent);
         break;
-      case 'inbox':
-        dialog('待确认问题', '<div id="inbox-list">读取中…</div>');
-        await loadQuestions(null, fileVersion, $('#inbox-list'));
-        break;
-      case 'project-board':
-        filter = b.dataset.root;
-        boardVisibility(true);
-        board();
-        break;
+
       case 'board-add':
         queueTask();
         break;
@@ -2403,10 +2661,40 @@ document.addEventListener(
       case 'update-check':
         await checkLatestUpdate();
         break;
+      case 'usage':
+        await showUsage(chat, invoke, dialog);
+        break;
+      case 'notes': {
+        const c = await invoke('history', { id: route });
+        if (c.id !== route) break;
+        dialog(
+          '任务约定',
+          `<form id="task-notes"><p>在这里固定任务边界、关键决定与验证要求。已送达的 MCP 回答会自动加入。新会话或约定更新后，发送前可以预览或移除交接内容。${c.notes?.length > 8000 ? ' 当前约定已超过 8000 字符，请整理后保存。' : ''}</p><textarea maxlength="8000" aria-label="任务约定" placeholder="例如，只操作测试库，保留现有接口">${esc(c.notes || '')}</textarea><div class="row"><span role="alert"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary">保存约定</button></div></form>`,
+        );
+        const form = $('#task-notes');
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            if (form.querySelector('textarea').value.length > 8000)
+              throw Error('请精简至 8000 字符以内');
+            await invoke('save_notes', {
+              id: c.id,
+              body: form.querySelector('textarea').value,
+              revision: c.notes_revision || 0,
+            });
+            contexts.delete(c.id);
+            modal.close();
+            await go(c.id);
+          } catch (e) {
+            form.querySelector('[role=alert]').textContent = String(e);
+          }
+        };
+        break;
+      }
       case 'options':
         dialog(
           '对话选项',
-          `<p>${esc(chat.dir)}</p><button class="path" data-action="archive">${icon(Archive)}归档并继续 <kbd>/archive</kbd></button>
+          `<p>${esc(chat.dir)}</p><button class="path" data-action="notes">${icon(Clipboard)}任务约定</button><button class="path" data-action="archive">${icon(Archive)}归档并继续 <kbd>/archive</kbd></button>
           <button class="path" data-action="history">${icon(History)}归档历史 <kbd>/history</kbd></button>
           <button class="path" data-action="reset">${icon(RotateCcw)}重新建立 ${names[chat.agent]} 会话</button><p>保留对话记录，下次发送可编辑交接内容。</p><button class="path danger" data-action="remove">${icon(Trash2)}删除本地对话</button>`,
         );
@@ -2446,9 +2734,16 @@ document.addEventListener(
     if (!modal.open && !e.defaultPrevented && e.key === 'Escape') {
       if (!panel.hidden) closeBoard();
       else if (historyPlugin.active()) historyPlugin.close();
+      else if (terminal.active()) terminal.hide();
       else if (preview) closePreview();
     }
-    if (modal.open || !(e.ctrlKey || e.metaKey)) return;
+    if (
+      modal.open ||
+      e.defaultPrevented ||
+      e.target.closest('.cm-editor') ||
+      !(e.ctrlKey || e.metaKey)
+    )
+      return;
     if (e.shiftKey && e.key.toLowerCase() === 'g' && historyPlugin.enabled && chat) {
       e.preventDefault();
       historyPlugin.toggle();
@@ -2469,7 +2764,7 @@ document.addEventListener(
     }
     if (e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      toggle('left', true);
+      rails.choose('left', 'projects', true);
       $('#search input').select();
     }
     if (e.key.toLowerCase() === 'b') {
@@ -2489,7 +2784,15 @@ document.addEventListener(
 );
 guard(async () => {
   await loadPlugins().catch(() => {});
+  const previous = drafts.get('layout');
   await go('home');
+  if (
+    chat &&
+    previous?.peer &&
+    previous.peer !== route &&
+    chats.some((c) => c.id === previous.peer)
+  )
+    await openSplit(previous.peer, previous.side);
   // Model discovery is local and deferred so opening the workspace is instant.
   refreshConfiguredModels();
 })();

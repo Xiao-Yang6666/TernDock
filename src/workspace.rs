@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-const MAX: usize = 768 * 1024;
+pub(crate) const MAX: usize = 768 * 1024;
 
 pub(crate) fn validate(relative: &str) -> Result<()> {
     for part in Path::new(relative).components() {
@@ -56,7 +56,7 @@ fn text_preview(mut data: Vec<u8>) -> Value {
     if !data.contains(&0)
         && let Ok(content) = std::str::from_utf8(&data)
     {
-        return json!({"content":content.trim_start_matches('\u{feff}'),"truncated":truncated});
+        return json!({"content":content.strip_prefix('\u{feff}').unwrap_or(content),"bom":content.starts_with('\u{feff}'),"truncated":truncated});
     }
     json!({"binary":true})
 }

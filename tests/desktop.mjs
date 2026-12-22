@@ -2,13 +2,18 @@
 import { chromium } from 'playwright-core';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 const root = mkdtempSync(resolve('target/smoke/db-'));
 mkdirSync(resolve(root, 'project/src'), { recursive: true });
+mkdirSync(resolve(root, 'plugins/example-panel'), { recursive: true });
+writeFileSync(
+  resolve(root, 'plugins/example-panel/plugin.json'),
+  readFileSync('plugins/example-panel/plugin.json'),
+);
 writeFileSync(resolve(root, 'project/src/main.rs'), 'fn main() {}');
 writeFileSync(resolve(root, 'settings.json'), JSON.stringify({ auto_update: false }));
 const gitDir = dirname(
@@ -57,6 +62,18 @@ writeFileSync(
 );
 const mockDir = resolve('target/smoke');
 for (const p of ['codex', 'agy', 'claude']) assert(existsSync(resolve(mockDir, p + '.exe')));
+async function checkExit(page, label) {
+  await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to', {
+      target: { kind: 'Window', label: 'main' },
+      event: 'tauri://close-requested',
+      payload: null,
+    }),
+  );
+  await page.waitForSelector('#exit-guard[open]:has-text("' + label + '")');
+  await page.screenshot({ path: 'target/ui/exit-guard.png' });
+  await page.click('#exit-guard button:has-text("取消")');
+}
 async function launch(check) {
   const server = createServer();
   server.listen(0, '127.0.0.1');
@@ -91,7 +108,7 @@ async function launch(check) {
     }
     page.setDefaultTimeout(6000);
     page.on('pageerror', (e) => console.error(e.message));
-    await page.waitForSelector('.launch', { timeout: 20000 });
+    await page.waitForSelector('.launch, #prompt', { timeout: 20000 });
     try {
       const second = spawn(resolve('target/debug/terndock.exe'), [], { env, windowsHide: true });
       const [exit] = await once(second, 'exit');
@@ -119,22 +136,100 @@ await launch(async (page) => {
   );
   await page.click('[data-action=refresh]');
   await page.click('.leaf');
-  await page.click('.agent-pref');
+  await page.click('#navigation [data-action=settings]');
   await page.click('[data-pref=claude]');
   await page.fill('#exe-claude', resolve(root, 'nonexistent.exe'));
   await page.click('#settings-form [type=submit]');
   await page.waitForSelector('#pref-result:has-text("路径无效")');
   await page.click('[data-auto=claude]');
   await page.fill('#default-claude', 'opus');
+  await page.click('[data-connect=claude]');
+  await page.click('[data-page=claude] .connection-confirm button');
+  await page.waitForSelector('[data-status-text=claude]:has-text("连接成功")');
   await page.click('[data-pref=tools]');
   await page.check('[data-plugin=review-prompts]');
+  await page.check('[data-plugin=example-panel]');
   await page.uncheck('#auto-archive');
   await page.click('#settings-form [type=submit]');
   await page.waitForSelector('#modal', { state: 'hidden' });
-  await page.click('#prompts');
-  await page.click('#prompts-options [role=option]:first-child');
+  await page.click('[data-slot=left-top] [data-action="plugin:example-panel"]');
+  await page.waitForSelector('#left-plugin:has-text("提交前检查")');
+  await page.click('[data-action=projects]');
+  await page.click('[data-slot=right-bottom] [data-action="plugin:review-prompts"]');
+  await page.click('#right-plugin [data-insert="0"]');
+  await page.click('#right-tools [data-action=files]');
   assert.match(await page.inputValue('#prompt'), /检查当前改动/);
   await page.fill('#prompt', '');
+  await page.click('[data-action=new-file]');
+  await page.fill('#create-code input', 'src/编辑测试.rs');
+  await page.click('#create-code button');
+  await page.waitForSelector('.cm-content');
+  await page.keyboard.insertText('fn navigate_here() { println!("OK"); }');
+  await page.keyboard.press('Control+s');
+  await page.waitForSelector('#dirty-files', { state: 'hidden' });
+  assert.match(readFileSync(resolve(root, 'project/src/编辑测试.rs'), 'utf8'), /navigate_here/);
+  await page.keyboard.press('Control+Shift+f');
+  await page.fill('#find-input', 'navigate_here');
+  await page.click('[data-hit]');
+  await page.waitForSelector('#line-jump:has-text("列 17")');
+  await page.keyboard.press('F12');
+  await page.waitForSelector('[data-kind=symbol][aria-pressed=true]');
+  await page.click('[data-hit]');
+  await page.waitForSelector('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' // draft');
+  await page.waitForSelector('#dirty-files:visible');
+  await checkExit(page, '未保存的文件');
+  writeFileSync(resolve(root, 'project/src/编辑测试.rs'), 'fn changed_externally() {}');
+  await page.keyboard.press('Control+s');
+  await page.waitForSelector('#editor-status:has-text("磁盘文件已变化")');
+  assert.match(
+    readFileSync(resolve(root, 'project/src/编辑测试.rs'), 'utf8'),
+    /changed_externally/,
+  );
+  await page.click('#code-return');
+  await page.click('#discard-code');
+  await page.waitForSelector('.source:has-text("changed_externally")');
+  await page.click('[data-action=preview-close]');
+  await page.click('[data-action=projects]');
+  await page.click('[data-action=terminal]');
+  await page.waitForSelector('.terminal-name:has-text("powershell")', { timeout: 12000 });
+  await checkExit(page, '将关闭的终端');
+  await page.click('.xterm-screen');
+  await page.waitForSelector('.xterm-rows:has-text("PS ")', { timeout: 12000 });
+  await page.keyboard.type('$n=125; echo ($n*17)');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.xterm-rows:has-text("2125")');
+  await page.click('#navigation [data-action=settings]');
+  await page.click('[data-pref=appearance]');
+  await page.click('input[name=theme][value=light]');
+  await page.click('input[name=accent][value=iris]');
+  await page.click('#settings-form [type=submit]');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  assert.deepEqual(JSON.parse(readFileSync(resolve(root, 'settings.json'), 'utf8')).appearance, {
+    theme: 'light',
+    accent: 'iris',
+  });
+  await page.waitForSelector('#terminal-panel .xterm-rows:has-text("2125")');
+  assert.equal(
+    await page
+      .locator('.xterm-scrollable-element')
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(255, 255, 255)',
+  );
+  assert.equal(
+    await page.locator('.xterm-rows').evaluate((el) => getComputedStyle(el).color),
+    'rgb(28, 41, 57)',
+  );
+  await page.screenshot({ path: 'target/ui/terminal-light.png' });
+  await page.click('.terminal-hide');
+  await page.click('[data-action=terminal]');
+  await page.keyboard.type('echo ($n*19)');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.xterm-rows:has-text("2375")');
+  await page.screenshot({ path: 'target/ui/terminal.png' });
+  await page.click('.terminal-stop');
+  await page.waitForSelector('#terminal-panel', { state: 'hidden' });
   await page.click('#files .folder-row');
   await page.click('#files .folder-row:has-text("main")');
   await page.click('#files .folder-row:has-text("java/com/example/demo")');
@@ -177,6 +272,7 @@ await launch(async (page) => {
   await page.keyboard.press('Escape');
   await page.click('.file-item:has-text("main.rs") [data-action=reference]');
   assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
+  await page.click('[data-action=changes]');
   await page.waitForSelector('.git-summary:has-text("main")');
   await page.click('.git-entry:has-text("main.rs")');
   await page.waitForSelector('.compare-body .removed');
@@ -217,6 +313,11 @@ await launch(async (page) => {
   }
   await turn(null, 'CODEX_OK');
   assert.equal(await page.locator('.assistant .body').innerText(), 'CODEX_OK');
+  await page.click('.usage-link');
+  await page.waitForSelector('.usage-report:has-text("77")');
+  await page.waitForSelector('.usage-report:has-text("42")');
+  await page.screenshot({ path: 'target/ui/usage.png' });
+  await page.keyboard.press('Escape');
   await turn('claude', 'CLAUDE_OK');
   await turn(null, 'CLAUDE_OK');
   await turn('codex', 'RESUMED_OK');
@@ -230,6 +331,7 @@ await launch(async (page) => {
   await page.fill('#prompt', 'wait');
   await page.click('.send');
   await page.waitForSelector('.stop');
+  await checkExit(page, '将中断的任务');
   await delay(200);
   await page.click('.stop');
   await page.waitForSelector('.failure');
@@ -256,7 +358,7 @@ await launch(async (page) => {
   const closed = once(bridge, 'close');
   bridge.stdin.end(ask + '\n' + update + '\n');
   try {
-    await page.click('#navigation [data-action=inbox]');
+    await page.click('#right-tools [data-action=inbox]');
     await page.waitForSelector('#inbox-list .question-form');
     await page.fill('#inbox-list .question-form input', '继续');
     await page.click('#inbox-list .question-form button');
@@ -270,14 +372,41 @@ await launch(async (page) => {
   }
 
   await page.waitForSelector('.contextbar .done');
+  await page.click('.contextbar [data-action=options]');
+  await page.click('[data-action=notes]');
+  await page.waitForSelector('#task-notes');
+  assert.match(await page.inputValue('#task-notes textarea'), /答：继续/);
+  await page.fill('#task-notes textarea', '只允许在测试库执行');
+  await page.screenshot({ path: 'target/ui/notes.png' });
+  await page.click('#task-notes .primary');
+  await page.waitForSelector('.composer .transfer');
+  await page.click('#agent');
+  await page.click('#agent-options [data-value=claude]');
+  await page.waitForSelector('#agent:has-text("Claude")');
+  assert.match(await page.inputValue('#context'), /只允许在测试库执行/);
+  await page.click('#agent');
+  await page.click('#agent-options [data-value=codex]');
+  await page.waitForSelector('#agent:has-text("Codex")');
+  await page.fill('#prompt', '下次重启后继续');
   await page.click('#navigation [data-action=board]');
   await page.click('[data-action=board-add]');
   await page.fill('#task-title', '桌面待办');
   await page.click('#queue-task [type=submit]');
   await page.waitForSelector('.column[data-status=todo] .card:has-text("桌面待办")');
   assert.equal(await page.locator('.assistant').count(), 6);
+  await page.click('[data-action=board-close]');
+  await page.click('#bar [data-action=split]');
+  await page.waitForSelector('#peer-prompt');
+  await page.fill('#peer-prompt', '右侧独立草稿');
+  if ((await page.inputValue('#prompt')) === '右侧独立草稿') await page.click('#peer-prompt');
 });
 await launch(async (page) => {
+  await page.waitForSelector('html[data-theme=light][data-accent=iris]');
+  await page.waitForSelector('#peer-prompt');
+  assert.equal(await page.inputValue('#peer-prompt'), '右侧独立草稿');
+  assert.equal(await page.inputValue('#prompt'), '下次重启后继续');
+  await page.click('#bar [data-action=split]');
+  assert.match(await page.inputValue('#context'), /只允许在测试库执行/);
   await page.locator('#navigation [data-action=board]').click();
   await page.waitForSelector('[data-status=todo] .card:has-text("桌面待办")');
   await page.click('[data-status=done] .card');
@@ -310,7 +439,8 @@ await launch(async (page) => {
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.assistant').count(), 6);
   await page.fill('#prompt', 'NEXT_STAGE');
-  await page.click('.contextbar [data-action=archive]');
+  await page.click('.contextbar [data-action=options]');
+  await page.click('#modal [data-action=archive]');
   await page.fill('#phase-title', '切换工具与恢复会话');
   await page.fill('#phase-summary', '交接摘要确认');
   await page.click('#archive-form [type=submit]');
@@ -318,8 +448,12 @@ await launch(async (page) => {
   assert.equal(await page.inputValue('#prompt'), 'NEXT_STAGE');
   assert.equal(await page.locator('.assistant').count(), 0);
   assert.match(await page.inputValue('#context'), /交接摘要确认/);
+  assert.match(await page.inputValue('#context'), /只允许在测试库执行/);
   await page.click('.send');
   await page.waitForSelector('.assistant .body:has-text("FRESH_SESSION_OK")');
+  await page.click('.usage-link');
+  await page.waitForSelector('.usage-report:has-text("231")');
+  await page.keyboard.press('Escape');
   assert.equal(await page.locator('.composer .transfer').count(), 0);
 });
 await launch(async (page) => {
@@ -338,7 +472,8 @@ await launch(async (page) => {
   assert.doesNotMatch(raw, /NEXT_STAGE|\/archive|\/history/);
   await page.keyboard.press('Escape');
   writeFileSync(resolve(root, 'project/src/main.rs'), 'fn main() { println!("second phase"); }');
-  await page.click('.contextbar [data-action=archive]');
+  await page.click('.contextbar [data-action=options]');
+  await page.click('#modal [data-action=archive]');
   await page.fill('#phase-title', '第二阶段');
   await page.click('#archive-form [type=submit]');
   await page.waitForSelector('.phase-intro');
@@ -353,13 +488,20 @@ await launch(async (page) => {
   await page.click('[data-tab=changes]');
   assert.doesNotMatch(await page.innerText('.saved-patch'), /second phase/);
   await page.keyboard.press('Escape');
-  await page.click('.agent-pref');
+  await page.click('[data-slot=left-top] [data-action="plugin:example-panel"]');
+  await page.locator('[data-action="plugin:example-panel"]').click({ button: 'right' });
+  await page.click('.workspace-menu button:has-text("移至右上")');
+  await page.waitForSelector('#right-plugin:has-text("提交前检查")');
+  await page.click('#navigation [data-action=settings]');
   await page.click('[data-pref=tools]');
   await page.check('#auto-archive');
   await page.uncheck('[data-plugin=git-history]');
+  await page.uncheck('[data-plugin=example-panel]');
   await page.click('#settings-form [type=submit]');
   await page.waitForSelector('#modal', { state: 'hidden' });
-  await page.waitForSelector('#status [data-action=git-log]', { state: 'detached' });
+  await page.waitForSelector('#right-tools [data-action=git-log]', { state: 'detached' });
+  assert.equal(await page.locator('[data-action="plugin:example-panel"]').count(), 0);
+  assert.ok(await page.isVisible('#files-tool'));
   const result = await page.evaluate(async () => {
     try {
       await window.__TAURI_INTERNALS__.invoke('git_history', {

@@ -20,8 +20,38 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    System,
+    #[default]
+    #[serde(other)]
+    Dark,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    Sky,
+    Iris,
+    Amber,
+    #[default]
+    #[serde(other)]
+    Mint,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: Theme,
+    pub accent: Accent,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub appearance: Appearance,
     #[serde(default = "default_providers")]
     pub providers: HashMap<String, ProviderSettings>,
     #[serde(default = "default_true")]
@@ -30,6 +60,8 @@ pub struct AppSettings {
     pub task_mcp: bool,
     #[serde(default = "default_true")]
     pub auto_archive: bool,
+    #[serde(default = "default_true")]
+    pub archive_git: bool,
     #[serde(default = "default_true")]
     pub git_history: bool,
     #[serde(default = "default_update_channel")]
@@ -68,10 +100,12 @@ fn default_update_repo() -> String {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            appearance: Appearance::default(),
             providers: default_providers(),
             auto_update: true,
             task_mcp: true,
             auto_archive: true,
+            archive_git: true,
             git_history: true,
             update_channel: default_update_channel(),
             update_repo: default_update_repo(),
@@ -115,10 +149,21 @@ pub struct PluginManifest {
     pub command: String,
     #[serde(default)]
     pub prompts: Vec<String>,
+    #[serde(default)]
+    pub sidebar: Option<Sidebar>,
     #[serde(skip)]
     pub directory: String,
     #[serde(default)]
     pub enabled: bool,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Sidebar {
+    pub side: String,
+    pub group: String,
+    pub icon: String,
+    pub order: i32,
+    pub content: String,
 }
 fn default_plugin_kind() -> String {
     "panel".into()
@@ -132,19 +177,41 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-pub fn load(path: &Path) -> AppSettings {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .map(|mut value: AppSettings| {
-            value.normalize();
-            value
-        })
-        .unwrap_or_default()
+pub fn load(path: &Path) -> (AppSettings, Option<String>) {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (AppSettings::default(), None);
+        }
+        Err(e) => {
+            return (
+                AppSettings::default(),
+                Some(format!("无法读取设置，已临时使用默认值 · {e}")),
+            );
+        }
+    };
+    match serde_json::from_slice::<AppSettings>(&bytes) {
+        Ok(mut settings) => {
+            settings.normalize();
+            (settings, None)
+        }
+        Err(_) => (
+            AppSettings::default(),
+            Some("设置文件损坏，已临时使用默认值。保存时会备份原文件。".into()),
+        ),
+    }
 }
 pub fn save(path: &Path, value: &AppSettings) -> Result<(), String> {
     let parent = path.parent().ok_or("设置目录无效")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    match fs::read(path) {
+        Ok(bytes) if serde_json::from_slice::<AppSettings>(&bytes).is_err() => {
+            let backup = parent.join(format!("settings-invalid-{}.json", uuid::Uuid::new_v4()));
+            fs::write(backup, bytes).map_err(|e| format!("无法备份原设置，已取消保存 · {e}"))?;
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
     let temp = path.with_extension("json.tmp");
     fs::write(
         &temp,
@@ -182,6 +249,10 @@ pub fn scan_plugins(root: &Path, enabled: &[String]) -> Vec<PluginManifest> {
             continue;
         };
         if manifest.id == "git-history"
+            || manifest.kind == "builtin"
+            || found
+                .iter()
+                .any(|other: &PluginManifest| other.id == manifest.id)
             || !valid_id(&manifest.id)
             || manifest.name.trim().is_empty()
             || manifest.version.trim().is_empty()
@@ -202,4 +273,38 @@ pub fn scan_plugins(root: &Path, enabled: &[String]) -> Vec<PluginManifest> {
 
 pub fn as_value(value: &AppSettings) -> Value {
     serde_json::to_value(value).unwrap_or_else(|_| Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn damaged_settings_are_preserved_before_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"{bad").unwrap();
+        let (cfg, warning) = load(&path);
+        assert!(warning.is_some());
+        save(&path, &cfg).unwrap();
+        assert!(load(&path).1.is_none());
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|f| fs::read(f.path()).unwrap() == b"{bad")
+        );
+    }
+
+    #[test]
+    fn appearance_is_backward_compatible() {
+        for input in [
+            r#"{"auto_archive":false}"#,
+            r#"{"auto_archive":false,"appearance":{"theme":"unknown","accent":"other"}}"#,
+        ] {
+            let cfg: AppSettings = serde_json::from_str(input).unwrap();
+            assert_eq!(cfg.appearance.theme, Theme::Dark);
+            assert_eq!(cfg.appearance.accent, Accent::Mint);
+            assert!(!cfg.auto_archive);
+        }
+    }
 }

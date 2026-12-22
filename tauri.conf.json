@@ -1,11 +1,56 @@
 {
   "productName": "TernDock",
-  "version": "0.1.7",
+  "version": "0.2.0-beta.1",
   "identifier": "app.terndock.desktop",
-  "build": { "frontendDist": "dist" },
-  "app": {
-    "windows": [{"title":"TernDock","width":1280,"height":820,"minWidth":840,"minHeight":570,"dragDropEnabled":false,"backgroundColor":"#101319"}],
-    "security":{"csp":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://api.github.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'"}
+  "build": {
+    "frontendDist": "dist"
   },
-  "bundle":{"active":true,"targets":"all","icon":["icons/icon.ico","icons/icon.png"],"createUpdaterArtifacts":false,"windows":{"nsis":{"languages":["SimpChinese","English"]}}}
+  "app": {
+    "windows": [
+      {
+        "title": "TernDock",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 840,
+        "minHeight": 570,
+        "dragDropEnabled": false,
+        "backgroundColor": "#101319"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://api.github.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": [
+      "LICENSE",
+      "NOTICE"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "languages": [
+          "SimpChinese",
+          "English"
+        ]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkzNzg5M0JENTA3RDA2RUQKUldUdEJuMVF2Wk40azVKem13WnA3YjNYYytFZmRGSG1sS1RyWDhBNlFXNWVkMVpxamtiVFRMRDkK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
 }

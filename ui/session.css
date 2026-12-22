@@ -1,0 +1,115 @@
+.usage-link,
+.older {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 5px 7px;
+  border-radius: 6px;
+}
+.usage-link:hover,
+.older:hover {
+  background: var(--faint);
+  color: var(--accent);
+}
+.older {
+  display: block;
+  margin: 8px auto 20px;
+  font-size: 12px;
+}
+@container (max-width: 510px) {
+  .usage-link {
+    font-size: 0;
+  }
+  .usage-link::before {
+    content: '用量';
+    font-size: 11px;
+  }
+}
+@container (max-width: 350px) {
+  .usage-link {
+    display: none;
+  }
+}
+#modal:has(.usage-report, #task-notes) {
+  width: min(580px, 94vw);
+}
+#task-notes textarea {
+  width: 100%;
+  background: var(--inset);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: min(32vh, 260px);
+  line-height: 1.65;
+  margin: 0 0 14px;
+}
+#task-notes [role='alert'],
+#exit-guard [role='alert'] {
+  color: var(--error);
+  font-size: 12px;
+}
+#exit-guard {
+  width: min(500px, 92vw);
+  max-height: 86vh;
+}
+#exit-guard ul {
+  padding-left: 22px;
+  max-height: 15vh;
+  overflow: auto;
+  color: var(--secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.usage-report h4,
+#exit-guard h4 {
+  margin: 20px 0 10px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.usage-grid {
+  display: grid;
+  grid-template-columns: minmax(100px, 1.25fr) repeat(4, 1fr);
+  background: var(--inset);
+  padding: 12px 14px;
+  border-radius: 9px;
+  gap: 12px 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: auto;
+}
+.usage-grid span {
+  text-align: right;
+}
+.usage-grid > :nth-child(-n + 5) {
+  color: var(--muted);
+  font-weight: 400;
+}
+.probe-box .row {
+  flex-wrap: wrap;
+}
+.probe-box .connection-confirm {
+  font-size: 12px;
+  color: var(--warning);
+  margin: 10px 0 0;
+}
+.connection-confirm .btn {
+  margin-left: 8px;
+}
+.failure details {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.failure summary {
+  cursor: pointer;
+}
+.failure code {
+  display: block;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+}

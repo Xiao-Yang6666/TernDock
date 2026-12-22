@@ -1,9 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod archive;
 mod git_history;
+mod ide;
 mod mcp;
 mod provider;
 mod settings;
+mod terminal;
 mod workspace;
 
 use rusqlite::{Connection, params};
@@ -13,7 +15,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State, ipc::Channel};
 use tokio::sync::oneshot;
@@ -44,6 +46,8 @@ struct Entry {
 struct Session {
     id: String,
     seen: usize,
+    #[serde(default)]
+    notes_revision: u64,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Chat {
@@ -63,6 +67,13 @@ struct Chat {
     brief: String,
     #[serde(default)]
     base_head: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    notes: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    notes_revision: u64,
+}
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 impl Chat {
     fn new(dir: String, agent: String) -> Chat {
@@ -79,6 +90,8 @@ impl Chat {
             archive_count: 0,
             brief: String::new(),
             base_head: None,
+            notes: String::new(),
+            notes_revision: 0,
         }
     }
     fn set_model(&mut self, value: &str) -> Result<()> {
@@ -131,8 +144,9 @@ struct Dock {
     db: Connection,
     stops: HashMap<String, Option<oneshot::Sender<()>>>,
     summaries: HashMap<String, oneshot::Sender<()>>,
-    processes: HashMap<String, provider::SharedProcess>,
+    processes: HashMap<String, (provider::SharedProcess, Instant)>,
     settings: settings::AppSettings,
+    settings_warning: Option<String>,
     settings_path: Option<PathBuf>,
     app_data_dir: PathBuf,
 }
@@ -145,17 +159,20 @@ impl Dock {
         db.execute_batch("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY,title TEXT,dir TEXT,agent TEXT,status TEXT,updated INTEGER,data TEXT);
         CREATE INDEX IF NOT EXISTS recent ON chats(updated DESC);").map_err(err)?;
         mcp::init(&db)?;
+        mcp::migrate_notes(&db)?;
         archive::init(&db)?;
         db.execute_batch("DELETE FROM task_outcome;").map_err(err)?;
+        let (settings, settings_warning) = settings_path
+            .as_deref()
+            .map(settings::load)
+            .unwrap_or_default();
         let dock = Self {
             db,
             stops: HashMap::new(),
             summaries: HashMap::new(),
             processes: HashMap::new(),
-            settings: settings_path
-                .as_deref()
-                .map(settings::load)
-                .unwrap_or_default(),
+            settings,
+            settings_warning,
             app_data_dir: settings_path
                 .as_ref()
                 .and_then(|path| path.parent().map(PathBuf::from))
@@ -200,6 +217,24 @@ impl Dock {
             return Err("请先停止当前执行".into());
         }
         self.load(id)
+    }
+    fn reap_processes(&mut self) {
+        let mut idle: Vec<_> = self
+            .processes
+            .iter()
+            .filter(|(key, _)| {
+                !self
+                    .stops
+                    .contains_key(key.split('\0').next().unwrap_or_default())
+            })
+            .map(|(key, (_, time))| (key.clone(), *time))
+            .collect();
+        idle.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
+        for (i, (key, used)) in idle.into_iter().enumerate() {
+            if i >= 3 || used.elapsed() >= Duration::from_secs(15 * 60) {
+                self.processes.remove(&key);
+            }
+        }
     }
 }
 type Store = Mutex<Dock>;
@@ -319,12 +354,12 @@ fn overview(state: State<Store>) -> Result<Value> {
     }
     let mut stmt = dock
         .db
-        .prepare("SELECT id,title,dir,agent,status,updated,(SELECT count(*) FROM questions WHERE chat_id=chats.id AND status='open'), EXISTS(SELECT 1 FROM archive_queue WHERE chat_id=chats.id), (SELECT max(phase) FROM archives WHERE chat_id=chats.id) FROM chats ORDER BY updated DESC")
+        .prepare("SELECT id,title,dir,agent,status,updated,(SELECT count(*) FROM questions WHERE chat_id=chats.id AND status='open'), EXISTS(SELECT 1 FROM archive_queue WHERE chat_id=chats.id), (SELECT max(phase) FROM archives WHERE chat_id=chats.id), (SELECT revision FROM task_notes WHERE chat_id=chats.id) FROM chats ORDER BY updated DESC")
         .map_err(err)?;
     let rows=stmt.query_map([],|r|Ok(json!({
         "id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"dir":r.get::<_,String>(2)?,
         "agent":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"updated":r.get::<_,u64>(5)?,"pending":r.get::<_,u64>(6)?,
-        "auto_pending":r.get::<_,bool>(7)?,"archive_count":r.get::<_,Option<u32>>(8)?.unwrap_or(0)
+        "notes_revision": r.get::<_,Option<u64>>(9)?.unwrap_or_default(), "auto_pending":r.get::<_,bool>(7)?,"archive_count":r.get::<_,Option<u32>>(8)?.unwrap_or(0)
     }))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
     let agent_status: Vec<_> = provider::PROVIDERS
         .into_iter()
@@ -367,6 +402,53 @@ fn refresh_agents() {
     provider::refresh_executables();
 }
 
+fn backup_to(
+    source: &std::path::Path,
+    folder: &std::path::Path,
+    settings: &[u8],
+) -> Result<PathBuf> {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("请选择备份目录".into());
+    }
+    let backup = tempfile::Builder::new()
+        .prefix(&format!("TernDock-{}-", now()))
+        .tempdir_in(folder)
+        .map_err(err)?;
+    let db = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(err)?;
+    let target = backup.path().join("workspace.sqlite");
+    db.execute(
+        "VACUUM INTO ?",
+        [target.to_str().ok_or("无法识别备份路径")?],
+    )
+    .map_err(err)?;
+    let check = Connection::open_with_flags(&target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(err)?;
+    if check
+        .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+        .map_err(err)?
+        != "ok"
+    {
+        return Err("备份未通过 SQLite 完整性检查".into());
+    }
+    std::fs::write(backup.path().join("settings.json"), settings).map_err(err)?;
+    Ok(backup.keep())
+}
+#[tauri::command]
+async fn backup_workspace(state: State<'_, Store>, folder: String) -> Result<PathBuf> {
+    let (source, settings) = {
+        let dock = state.lock().map_err(err)?;
+        (
+            dock.app_data_dir.join("workspace.sqlite"),
+            serde_json::to_vec_pretty(&dock.settings).map_err(err)?,
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        backup_to(&source, std::path::Path::new(&folder), &settings)
+    })
+    .await
+    .map_err(err)?
+}
 #[tauri::command]
 fn settings_get(state: State<Store>) -> Result<Value> {
     let dock = state.lock().map_err(err)?;
@@ -376,7 +458,23 @@ fn settings_get(state: State<Store>) -> Result<Value> {
         serde_json::from_str(include_str!("../plugins/git-history/plugin.json")).map_err(err)?;
     history.enabled = dock.settings.git_history;
     plugins.insert(0, history);
-    Ok(json!({"settings":settings::as_value(&dock.settings),"plugin_root":root,"plugins":plugins}))
+    Ok(
+        json!({"settings":settings::as_value(&dock.settings),"warning":dock.settings_warning,"plugin_root":root,"plugins":plugins}),
+    )
+}
+
+#[tauri::command]
+fn appearance_save(state: State<Store>, appearance: settings::Appearance) -> Result<()> {
+    // A visual preference must not require revalidating CLI paths or restarting agents.
+    let mut dock = state.lock().map_err(err)?;
+    let mut next = dock.settings.clone();
+    next.appearance = appearance;
+    if let Some(path) = &dock.settings_path {
+        settings::save(path, &next)?;
+    }
+    dock.settings = next;
+    dock.settings_warning = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -422,6 +520,7 @@ fn settings_save(state: State<Store>, mut settings: settings::AppSettings) -> Re
             .map(|(name, cfg)| (name.clone(), cfg.executable.clone())),
     );
     dock.settings = settings;
+    dock.settings_warning = None;
     Ok(())
 }
 fn ensure_agent(dock: &Dock, agent: &str) -> Result<()> {
@@ -473,7 +572,39 @@ fn create(
 }
 #[tauri::command]
 fn history(state: State<Store>, id: String) -> Result<Chat> {
-    state.lock().map_err(err)?.load(&id).map(Chat::for_display)
+    let dock = state.lock().map_err(err)?;
+    let mut chat = dock.load(&id)?.for_display();
+    (chat.notes, chat.notes_revision) = mcp::notes(&dock.db, &id)?;
+    Ok(chat)
+}
+#[tauri::command]
+fn save_notes(state: State<Store>, id: String, revision: u64, body: String) -> Result<()> {
+    if body.chars().count() > 8000 {
+        return Err("任务约定最多 8000 字".into());
+    }
+    let dock = state.lock().map_err(err)?;
+    dock.idle(&id)?;
+    let tx =
+        rusqlite::Transaction::new_unchecked(&dock.db, rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+    if mcp::notes(&tx, &id)?.1 != revision {
+        return Err("出现了新的回答，请重新打开任务约定后合并。".into());
+    }
+    tx.execute("INSERT INTO task_notes VALUES(?,?,1) ON CONFLICT(chat_id) DO UPDATE SET body=excluded.body,revision=revision+1",params![id,body.trim()]).map_err(err)?;
+    tx.commit().map_err(err)
+}
+#[tauri::command]
+fn task_usage(state: State<Store>, id: String) -> Result<Vec<Value>> {
+    let dock = state.lock().map_err(err)?;
+    let mut stmt = dock.db.prepare("WITH phases(doc) AS (
+        SELECT data FROM chats WHERE id=?1 UNION ALL SELECT snapshot FROM archives WHERE chat_id=?1
+    ) SELECT m.value->>'agent',count(*),count(m.value->>'$.usage.input'),sum(m.value->>'$.usage.input'),
+        sum(m.value->>'$.usage.output'),sum(m.value->>'$.usage.cached'),sum(m.value->>'$.usage.cache_write')
+        FROM phases,json_each(doc,'$.messages') m WHERE m.value->>'role'='assistant' GROUP BY 1").map_err(err)?;
+    stmt.query_map([id], |r| Ok(json!({"agent":r.get::<_,String>(0)?,"turns":r.get::<_,u64>(1)?,
+        "reported":r.get::<_,u64>(2)?,"input":r.get::<_,Option<u64>>(3)?,"output":r.get::<_,Option<u64>>(4)?,
+        "cached":r.get::<_,Option<u64>>(5)?,"cache_write":r.get::<_,Option<u64>>(6)?})))
+        .map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
 }
 #[tauri::command]
 fn change(state: State<Store>, id: String, field: String, value: String) -> Result<()> {
@@ -546,6 +677,7 @@ async fn send(
     id: String,
     text: String,
     context: String,
+    notes_revision: Option<u64>,
     events: Channel<Value>,
 ) -> Result<Chat> {
     if matches!(text.trim(), "/archive" | "/history") {
@@ -558,6 +690,9 @@ async fn send(
     let (mut chat, bridge, answers) = {
         let mut dock = state.lock().map_err(err)?;
         let mut chat = dock.idle(&id)?;
+        if notes_revision.unwrap_or_default() != mcp::notes(&dock.db, &id)?.1 {
+            return Err("任务约定已更新，请查看最新交接内容后重新发送".into());
+        }
         ensure_agent(&dock, &chat.agent)?;
         if !std::path::Path::new(&chat.dir).is_dir() {
             return Err("项目目录已移动或不可用，请重新打开项目".into());
@@ -619,7 +754,7 @@ async fn send(
             .map_err(err)?
             .processes
             .get(&process_key)
-            .cloned();
+            .map(|(p, _)| p.clone());
         if let Some(process) = existing
             && provider::alive(&process).await
         {
@@ -632,7 +767,7 @@ async fn send(
                         .lock()
                         .map_err(err)?
                         .processes
-                        .insert(process_key.clone(), process.clone());
+                        .insert(process_key.clone(), (process.clone(), Instant::now()));
                     (Some(process), None)
                 }
                 Err(message) => (None, Some(message)),
@@ -682,6 +817,7 @@ async fn send(
                     Session {
                         id: sid,
                         seen: chat.messages.len(),
+                        notes_revision: 0,
                     },
                 );
             }
@@ -697,7 +833,10 @@ async fn send(
     dock.stops.remove(&id);
     if !success {
         dock.processes.remove(&process_key);
+    } else if let Some((_, last)) = dock.processes.get_mut(&process_key) {
+        *last = Instant::now();
     }
+    dock.reap_processes();
     let tx = dock
         .db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -713,6 +852,9 @@ async fn send(
     if success {
         for (question, _) in answers {
             mcp::delivered(&tx, &question)?;
+        }
+        if let Some(session) = chat.sessions.get_mut(&chat.agent) {
+            session.notes_revision = mcp::notes(&tx, &id)?.1;
         }
     }
     chat.save(&tx)?;
@@ -737,6 +879,12 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(terminal::Terminals::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<terminal::Terminals>().stop_all();
+            }
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             #[cfg(debug_assertions)]
@@ -784,18 +932,32 @@ fn main() {
             let dock = Dock::init_with_settings(db, Some(dir.join("settings.json")))
                 .map_err(std::io::Error::other)?;
             app.manage(Mutex::new(dock));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    if let Ok(mut dock) = handle.state::<Store>().lock() {
+                        dock.reap_processes();
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             overview,
             workspace_revision,
             probe_agent,
+            provider::test_connection,
             models,
             refresh_agents,
             settings_get,
+            backup_workspace,
             settings_save,
+            appearance_save,
             create,
             history,
+            save_notes,
+            task_usage,
             archive::archive_save,
             archive::archive_list,
             archive::archive_read,
@@ -808,6 +970,12 @@ fn main() {
             answer_question,
             files,
             read_file,
+            ide::ide_save,
+            ide::ide_search,
+            terminal::terminal_start,
+            terminal::terminal_input,
+            terminal::terminal_resize,
+            terminal::terminal_stop,
             git_status,
             git_history::git_history,
             git_file,
@@ -864,6 +1032,23 @@ mod tests {
         c.set_model("").unwrap();
         assert!(!c.models.contains_key("claude"));
         assert_eq!(c.models["codex"], "my/model:1");
+    }
+    #[test]
+    fn backup_opens_with_archives_and_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("workspace.sqlite");
+        let dock = Dock::init(Connection::open(&source).unwrap()).unwrap();
+        let mut chat = Chat::new("test".into(), "codex".into());
+        chat.push("user", "需要备份的对话".into());
+        chat.save(&dock.db).unwrap();
+        let target = backup_to(&source, tmp.path(), b"{}").unwrap();
+        let copy = Dock::init(Connection::open(target.join("workspace.sqlite")).unwrap()).unwrap();
+        assert_eq!(
+            copy.load(&chat.id).unwrap().messages[0].text,
+            "需要备份的对话"
+        );
+        assert_eq!(std::fs::read(target.join("settings.json")).unwrap(), b"{}");
+        assert_ne!(backup_to(&source, tmp.path(), b"{}").unwrap(), target);
     }
     #[test]
     fn recovery() {

@@ -4,5 +4,16 @@
   "kind": "builtin",
   "version": "1.0.0",
   "description": "在源码行旁显示作者，在底部查看分支图、提交与变更文件。只读访问本地仓库，按需加载。",
-  "capabilities": ["editor.gutter", "editor.contextMenu", "panel.git", "diff.commit"]
+  "capabilities": [
+    "editor.gutter",
+    "editor.contextMenu",
+    "panel.git",
+    "diff.commit"
+  ],
+  "sidebar": {
+    "side": "right",
+    "group": "bottom",
+    "icon": "git",
+    "order": 20
+  }
 }

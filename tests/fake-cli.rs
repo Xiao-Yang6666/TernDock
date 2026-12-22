@@ -28,6 +28,10 @@ fn main() {
         }
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input).unwrap();
+        if input.starts_with("Reply only with OK") {
+            println!("{}", r#"{"type":"result","result":"OK"}"#);
+            return;
+        }
         assert!(input.contains("CODEX_OK") && input.contains("AGY_OK"));
         if args.iter().any(|s| s == "simulate-error") {
             eprintln!("summary failed");
@@ -74,6 +78,7 @@ fn main() {
         );
         let reply = if input.trim().ends_with("NEXT_STAGE") {
             assert!(!args.contains(&"resume".to_owned()));
+            assert!(input.contains("只允许在测试库执行"));
             assert!(input.contains("交接摘要确认") && !input.contains("AGY_OK"));
             "FRESH_SESSION_OK"
         } else if args.contains(&"codex-test".to_owned()) && input.contains("CLAUDE_OK") {
@@ -88,7 +93,7 @@ fn main() {
         }
         println!(
             "{}",
-            r#"{"type":"turn.completed","usage":{"input_tokens":77,"output_tokens":9}}"#
+            r#"{"type":"turn.completed","usage":{"input_tokens":77,"output_tokens":9,"cached_input_tokens":42}}"#
         );
         return;
     }

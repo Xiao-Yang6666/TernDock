@@ -3,7 +3,9 @@
 export function graphRows(rows, filtered = false) {
   let lanes = [],
     nextColor = 0;
-  const palette = ['#64dcbc', '#85adff', '#e9ab65', '#c99af4', '#ed859f', '#73cadf', '#b5d97e'];
+  const palette = ['mint', 'blue', 'warning', 'keyword', 'pink', 'cyan', 'string'].map(
+    (name) => 'var(--' + name + ')',
+  );
   const lane = (id) => ({ id, color: palette[nextColor++ % palette.length] });
   const x = (i) => 10 + 14 * i;
   return rows.map((row, n) => {
@@ -32,6 +34,6 @@ export function graphRows(rows, filtered = false) {
       svg += curve(at, index, 14, 28, lanes[index].color);
     }
     const width = Math.max(32, x(Math.max(before.length, at + 1, lanes.length)));
-    return `<svg class="commit-graph" width="${width}" height="28" fill="none" stroke-width="1.7" aria-hidden="true">${svg}<circle cx="${x(at)}" cy="14" r="${parents.length > 1 ? 4.6 : 3.6}" fill="${parents.length > 1 ? '#161c24' : tip.color}" stroke="${tip.color}"/></svg>`;
+    return `<svg class="commit-graph" width="${width}" height="28" fill="none" stroke-width="1.7" aria-hidden="true">${svg}<circle cx="${x(at)}" cy="14" r="${parents.length > 1 ? 4.6 : 3.6}" fill="${parents.length > 1 ? 'var(--panel)' : tip.color}" stroke="${tip.color}"/></svg>`;
   });
 }

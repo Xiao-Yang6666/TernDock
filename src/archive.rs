@@ -106,7 +106,7 @@ pub async fn archive_save(
     automatic: Option<bool>,
 ) -> Result<()> {
     let auto = automatic.unwrap_or(false);
-    let c = {
+    let (c,include_git) = {
         let dock = state.lock().map_err(err)?;
         let chat = candidate(&dock, &id, updated)?;
         if auto
@@ -116,7 +116,7 @@ pub async fn archive_save(
         {
             return Err("任务状态已变化，自动归档已取消".into());
         }
-        chat
+        (chat,include_git && (!auto || dock.settings.archive_git))
     };
     let changes = if include_git {
         match timeout(
@@ -284,6 +284,7 @@ mod tests {
                 Session {
                     id: a.into(),
                     seen: 2,
+                    notes_revision: 0,
                 },
             );
         }

@@ -56,7 +56,7 @@
 }
 #archive-form :is(input:not([type='checkbox']), textarea, select) {
   border: 1px solid var(--stroke);
-  background: #10151c;
+  background: var(--inset);
   border-radius: 8px;
   padding: 9px 11px;
   font-size: 13px;
@@ -106,7 +106,7 @@
 }
 #archive-error:not(:empty) {
   margin-top: 10px;
-  color: #ffad98;
+  color: var(--error);
   max-height: 78px;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -128,7 +128,7 @@
   border-top: 1px solid var(--stroke);
 }
 #archive-browser nav {
-  background: #12171e;
+  background: var(--rail-bg);
   border-right: 1px solid var(--stroke);
   padding: 12px 9px;
   overflow: auto;
@@ -192,7 +192,7 @@
   color: var(--accent);
 }
 .saved-patch .removed {
-  color: #ffad98;
+  color: var(--error);
 }
 .saved-entry + .saved-entry {
   border-top: 1px solid var(--stroke);
@@ -201,9 +201,4 @@
 }
 .saved-entry b {
   color: var(--accent);
-}
-@container (max-width: 510px) {
-  .contextbar [data-action='archive'] {
-    display: none;
-  }
 }

@@ -1,9 +1,17 @@
 {
   "id": "example-panel",
-  "name": "示例面板",
+  "name": "项目备忘",
   "version": "0.1.0",
-  "description": "TernDock 插件 manifest 示例。安装后默认关闭。",
+  "description": "在左上方显示项目常用操作。",
   "kind": "panel",
-  "capabilities": ["panel", "read_workspace"],
-  "command": ""
+  "capabilities": [
+    "panel"
+  ],
+  "sidebar": {
+    "side": "left",
+    "group": "top",
+    "icon": "book",
+    "order": 10,
+    "content": "提交前检查\n\n1. 查看 Git 更改。\n2. 运行项目测试。\n3. 确认任务状态。"
+  }
 }

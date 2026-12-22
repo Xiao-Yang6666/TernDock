@@ -1,6 +1,6 @@
 [package]
 name = "terndock"
-version = "0.1.7"
+version = "0.2.0-beta.1"
 edition = "2024"
 description = "TernDock desktop coding workspace"
 license = "Apache-2.0"
@@ -9,6 +9,10 @@ license = "Apache-2.0"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+portable-pty = "0.9"
+ignore = "0.4"
+regex = "1"
+tempfile = "3"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = {version="1",features= ["derive"] }
@@ -17,6 +21,7 @@ serde_json = "1"
 rusqlite = {version="0.32",features= ["bundled"] }
 uuid = {version="1",features= ["v4"] }
 tokio = {version="1",features= ["full"] }
+tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = {version="0.61",features= ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

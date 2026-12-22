@@ -1,9 +1,20 @@
 {
   "id": "review-prompts",
   "name": "代码审查快捷指令",
-  "description": "从输入框旁的拼图菜单插入审查或测试任务，发送前可编辑。",
+  "description": "从侧栏插入审查或测试指令，发送前可编辑。",
   "version": "1.0.0",
   "kind": "prompts",
-  "capabilities": ["composer"],
-  "prompts": ["检查当前改动，按严重程度列出问题并标注文件和行号。", "为本次变更补充回归测试，并汇报实际测试结果。"]
+  "capabilities": [
+    "composer"
+  ],
+  "prompts": [
+    "检查当前改动，按严重程度列出问题并标注文件和行号。",
+    "为本次变更补充回归测试，并汇报实际测试结果。"
+  ],
+  "sidebar": {
+    "side": "right",
+    "group": "bottom",
+    "icon": "review",
+    "order": 10
+  }
 }

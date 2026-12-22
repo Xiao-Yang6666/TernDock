@@ -1,23 +1,41 @@
 // Use the last successful native turn as a per-provider cursor. Never
 // recursively copy previous handoffs, CLI diagnostics or other conversations.
-export function handoff(chat) {
-  const cursor = chat.sessions[chat.agent]?.seen || 0;
-  const messages = chat.messages
-    .slice(cursor)
-    .filter((m) => ['user', 'assistant'].includes(m.role));
-  const brief = !cursor && chat.brief ? '上一阶段摘要\n' + chat.brief : '';
-  if (!messages.length) return brief;
+export function handoff(chat, retry = '') {
+  const session = chat.sessions[chat.agent];
+  const cursor = session?.seen || 0;
   const original = chat.messages.find((m) => m.role === 'user');
-  const clip = (s, n) =>
-    s.length <= n ? s : s.slice(0, Math.floor(n / 2)) + ' … ' + s.slice(-Math.floor(n / 2));
-  const recent = messages.slice(-6);
-  const lines = recent.map(
-    (m) => (m.role === 'user' ? '用户' : m.agent) + ' · ' + clip(m.text, 1100),
-  );
-  if (!cursor && original && original !== recent[0])
-    lines.unshift('最初需求 · ' + clip(original.text, 850));
-  if (messages.length > 6) lines.splice(cursor ? 0 : 1, 0, '（已略去部分历史）');
-  return [brief, ...lines].filter(Boolean).join('\n\n');
+  const recent = [];
+  const retrying =
+    chat.messages.at(-1)?.role === 'error' &&
+    chat.messages.findLast((m) => m.role === 'user')?.text === retry;
+  let skipped = false;
+  for (let i = chat.messages.length - 1; i >= cursor; i--) {
+    const m = chat.messages[i];
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    if (retrying && m.role === 'user' && m.text === retry) continue;
+    if (recent.length === 6) {
+      skipped = true;
+      break;
+    }
+    recent.unshift(m);
+  }
+  const sections = [];
+  const changed = (session?.notes_revision || 0) !== (chat.notes_revision || 0);
+  if (changed && chat.notes)
+    sections.push('当前任务约定（优先于旧记录）\n' + clip(chat.notes, 8000));
+  else if (changed && session?.notes_revision)
+    sections.push('用户已清空此前的任务约定，请以最新要求为准。');
+  if (!cursor && chat.brief) sections.push('上一阶段摘要\n' + clip(chat.brief, 4000));
+  if (!cursor && original && !recent.includes(original) && !(retrying && original.text === retry))
+    sections.push('最初需求 · ' + clip(original.text, 850));
+  if (skipped) sections.push('（已略去部分历史）');
+  const budget = 11980 - sections.join('\n\n').length;
+  if (budget > 120) {
+    const limit = Math.min(1100, Math.floor((budget - 100) / Math.max(recent.length, 1)));
+    for (const m of recent)
+      sections.push((m.role === 'user' ? '用户' : m.agent) + ' · ' + clip(m.text, limit));
+  }
+  return clip(sections.join('\n\n'), 12000);
 }
 
 function clip(text, max) {

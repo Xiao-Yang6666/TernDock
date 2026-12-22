@@ -18,5 +18,4 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
-      - run: cargo test --locked --bin terndock
+      - run: .\dev.ps1 test

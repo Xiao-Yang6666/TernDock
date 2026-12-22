@@ -10,30 +10,80 @@
   </head>
   <body>
     <header id="top"></header>
+    <nav id="navigation" class="tool-rail" aria-label="左侧工具栏">
+      <div data-slot="left-top" role="group" aria-label="左上工具"></div>
+      <div data-slot="left-bottom" role="group" aria-label="左下工具"></div>
+    </nav>
+    <nav id="right-tools" class="tool-rail" aria-label="右侧工具栏">
+      <div data-slot="right-top" role="group" aria-label="右上工具"></div>
+      <div data-slot="right-bottom" role="group" aria-label="右下工具"></div>
+    </nav>
     <div id="workspace">
       <aside id="left" aria-label="项目与对话">
-        <div id="navigation"></div>
+        <section id="left-plugin" class="plugin-pane" hidden></section>
+        <section id="find-panel"></section>
+        <div class="side-title" id="projects-heading"></div>
         <form id="search"></form>
         <div id="tree"></div>
       </aside>
-      <div class="grip" id="left-grip"></div>
+      <div
+        class="grip"
+        id="left-grip"
+        role="separator"
+        tabindex="0"
+        aria-label="调整左栏宽度"
+        aria-orientation="vertical"
+      ></div>
       <section id="editor">
         <div id="bar"></div>
         <div id="editors">
           <div id="panes">
             <main id="view" data-pane></main>
-            <div id="split-grip" class="grip" role="separator" aria-label="调整对话宽度" aria-orientation="vertical" tabindex="0"></div>
+            <div
+              id="split-grip"
+              class="grip"
+              role="separator"
+              aria-label="调整对话宽度"
+              aria-orientation="vertical"
+              tabindex="0"
+            ></div>
             <section id="peer" data-pane hidden></section>
           </div>
-          <div id="preview-grip" class="grip" role="separator" aria-label="调整预览宽度" aria-orientation="vertical" tabindex="0"></div>
+          <div
+            id="preview-grip"
+            class="grip"
+            role="separator"
+            aria-label="调整预览宽度"
+            aria-orientation="vertical"
+            tabindex="0"
+          ></div>
           <section id="preview" aria-label="文件预览" hidden></section>
         </div>
       </section>
-      <div class="grip" id="right-grip"></div>
-      <aside id="right" aria-label="Git 管理与项目文件"></aside>
+      <div
+        class="grip"
+        id="right-grip"
+        role="separator"
+        tabindex="0"
+        aria-label="调整右栏宽度"
+        aria-orientation="vertical"
+      ></div>
+      <aside id="right" aria-label="项目工具">
+        <section id="right-plugin" class="plugin-pane" hidden></section>
+        <section id="inbox-pane" hidden>
+          <div class="side-title">
+            待确认问题
+            <div class="grow"></div>
+            <small>全部项目</small>
+          </div>
+          <div id="inbox-list"></div>
+        </section>
+        <section id="inspector"></section>
+      </aside>
     </div>
     <section id="board-panel" aria-label="任务看板" hidden></section>
     <section id="git-panel" aria-label="Git 历史" hidden></section>
+    <section id="terminal-panel" aria-label="集成终端" hidden></section>
     <footer id="status"></footer>
     <dialog id="modal"></dialog>
     <div id="toast" role="status" hidden></div>

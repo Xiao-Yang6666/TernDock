@@ -3,18 +3,6 @@
   box-sizing: border-box;
 }
 :root {
-  color-scheme: dark;
-  --bg: #101319;
-  --panel: #151920;
-  --text: #e1e6ed;
-  --muted: #97a4b5;
-  --accent: #65dfbe;
-  --chrome: #14181e;
-  --control: #242930;
-  --stroke: #ffffff14;
-  --faint: #ffffff0b;
-  --edge: inset 0 1px 0 #ffffff09;
-  --soft: #65dfbe18;
   font:
     14px/1.5 -apple-system,
     BlinkMacSystemFont,
@@ -108,7 +96,7 @@ textarea {
 }
 input::placeholder,
 textarea::placeholder {
-  color: #8895a8;
+  color: var(--muted);
 }
 svg:not(.flight),
 img {
@@ -141,9 +129,9 @@ kbd {
 .select {
   font-size: 12.5px;
   padding: 0 12px;
-  border: 1px solid #ffffff08;
+  border: 1px solid var(--faint);
   background: var(--control);
-  color: #cdd6e1;
+  color: var(--secondary);
   height: 32px;
   border-radius: 9px;
   box-shadow: var(--edge);
@@ -151,15 +139,15 @@ kbd {
 }
 .btn:hover:not(:disabled),
 .select:hover {
-  background: #30363e;
+  background: var(--hover);
 }
 .btn.primary {
   background: var(--soft);
   color: var(--accent);
-  border-color: #65dfbe36;
+  border-color: var(--accent-border);
 }
 .btn.primary:hover {
-  background: #65dfbe2b;
+  background: var(--accent-hover);
   color: var(--accent);
 }
 #bar,
@@ -171,7 +159,7 @@ kbd {
   overflow: hidden;
 }
 #bar {
-  border-bottom: 1px solid #ffffff0a;
+  border-bottom: 1px solid var(--stroke);
 }
 #bar em {
   height: 17px;
@@ -196,7 +184,7 @@ kbd {
   background: var(--control);
   box-shadow:
     var(--edge),
-    0 0 0 1px #ffffff06;
+    0 0 0 1px var(--faint);
   color: var(--text);
 }
 .tab.on > svg {
@@ -226,7 +214,7 @@ kbd {
   height: 19px;
 }
 #status {
-  border-top: 1px solid #ffffff0c;
+  border-top: 1px solid var(--stroke);
   gap: 14px;
   color: var(--muted);
   font-size: 11px;
@@ -255,26 +243,26 @@ i {
 .pulse,
 .running,
 .codex {
-  color: var(--accent);
+  color: var(--mint);
 }
 .waiting {
-  color: #ebc27e;
+  color: var(--warning);
 }
 .done {
-  color: #87b6ff;
+  color: var(--blue);
 }
 .todo {
   color: var(--muted);
 }
 .claude {
-  color: #ed9674;
+  color: var(--orange);
 }
 .agy {
-  color: #91b6fc;
+  color: var(--blue);
 }
 :is(#view,#peer) {
   overflow: auto;
-  background: radial-gradient(ellipse 56% 53% at 53% -12%, #65dfbe0f, transparent);
+  background: radial-gradient(ellipse 56% 53% at 53% -12%, var(--accent-tint), transparent);
 }
 .launch {
   width: min(740px, 91%);
@@ -309,12 +297,12 @@ h1 {
 #search,
 .composer,
 :is(#rename, #custom-model) input {
-  border: 1px solid #ffffff1c;
+  border: 1px solid var(--border);
   border-radius: 13px;
   background: var(--panel);
   box-shadow:
     var(--edge),
-    0 5px 18px #00000008;
+    0 5px 18px var(--shadow-soft);
 }
 #search {
   height: 51px;
@@ -325,8 +313,8 @@ h1 {
 #search:focus-within,
 .composer:focus-within,
 :is(#rename, #custom-model) input:focus {
-  border-color: #65dfbe96;
-  box-shadow: 0 0 0 3px #65dfbe0c;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 #search input {
   flex: 1;
@@ -341,7 +329,7 @@ h1 {
 #search:has(input:not(:placeholder-shown)) button,
 .send {
   background: var(--accent);
-  color: #0c2c27;
+  color: var(--on-accent);
 }
 .select {
   position: relative;
@@ -368,12 +356,12 @@ h1 {
   max-height: 330px;
   overflow: auto;
   padding: 5px;
-  border: 1px solid #39434e;
+  border: 1px solid var(--divider);
   border-radius: 10px;
-  background: #1b2028;
+  background: var(--popup);
   color: var(--text);
   box-shadow:
-    0 8px 28px #0007,
+    0 8px 28px var(--shadow),
     var(--edge);
 }
 .picker-menu button {
@@ -397,7 +385,7 @@ h1 {
   background: var(--soft);
 }
 .picker-menu button:hover:not(:disabled) {
-  background: #303944;
+  background: var(--hover);
   color: var(--text);
 }
 .picker-menu button:focus-visible {
@@ -432,7 +420,7 @@ h1 {
   font-size: 14px;
 }
 .empty > svg {
-  color: #7b8999;
+  color: var(--subtle);
 }
 .link {
   color: var(--accent);
@@ -455,10 +443,10 @@ h1 {
 }
 .column {
   min-height: 50vh;
-  background: #ffffff02;
+  background: var(--quiet);
   border-radius: 13px;
   padding: 10px;
-  border: 1px solid #ffffff09;
+  border: 1px solid var(--faint);
 }
 .column.over {
   border-color: var(--accent);
@@ -513,7 +501,7 @@ h1 {
   text-align: center;
   padding: 35px 0;
   font-size: 12px;
-  color: #758294;
+  color: var(--subtle);
 }
 :is(#view,#peer).chat {
   overflow: hidden;
@@ -618,7 +606,7 @@ article > b {
   white-space: pre-wrap;
 }
 .user .body {
-  background: #191f26;
+  background: var(--card);
   border-radius: 4px 13px 13px 13px;
   padding: 12px 16px;
 }
@@ -654,7 +642,7 @@ article > b {
 .transfer pre {
   position: relative;
   overflow: auto;
-  background: #0c0f14;
+  background: var(--inset);
   border: 1px solid var(--stroke);
   padding: 14px 38px 14px 14px;
   border-radius: 10px;
@@ -671,14 +659,14 @@ article > b {
   padding: 5px;
 }
 .failure {
-  background: #ed987410;
-  border: 1px solid #ed987426;
+  background: var(--error-soft);
+  border: 1px solid var(--error-border);
   padding: 10px 14px;
   display: flex;
   gap: 8px;
   font-size: 13px;
   border-radius: 8px;
-  color: #f4ac95;
+  color: var(--error);
   white-space: pre-wrap;
   user-select: text;
   margin: 10px 0;
@@ -708,13 +696,13 @@ article > b {
   width: 32px;
   border-radius: 9px;
 }
-.send:hover:not(:disabled) {
-  background: #8debcf;
-  color: #0c2c27;
+.send:hover:not(:disabled):not(.stop) {
+  background: var(--accent-strong);
+  color: var(--on-accent);
 }
-.stop {
-  background: #ed967426;
-  color: #ed9674;
+.stop, .stop:hover:not(:disabled) {
+  background: var(--error-border);
+  color: var(--orange);
 }
 .transfer {
   margin: 10px 0;
@@ -753,13 +741,13 @@ dialog {
   border-radius: 16px;
   padding: 22px;
   color: var(--text);
-  background: #181d25;
-  border: 1px solid #ffffff18;
-  box-shadow: 0 20px 90px #0007;
+  background: var(--popup);
+  border: 1px solid var(--border);
+  box-shadow: 0 20px 90px var(--shadow);
   width: 440px;
 }
 dialog::backdrop {
-  background: #060a108f;
+  background: var(--scrim);
   backdrop-filter: blur(3px);
 }
 dialog p {
@@ -813,20 +801,21 @@ dialog .note {
   flex: 1;
 }
 .danger {
-  color: #fa9b91;
+  color: var(--error);
 }
 #toast {
+  pointer-events: none;
   position: fixed;
   z-index: 10;
-  bottom: 46px;
+  top: 46px;
   left: 50%;
   transform: translateX(-50%);
   color: var(--text);
   padding: 9px 16px;
-  background: #303743;
+  background: var(--toast);
   border: 1px solid var(--stroke);
   border-radius: 9px;
-  box-shadow: 0 8px 24px #0004;
+  box-shadow: 0 8px 24px var(--shadow);
   max-width: 85%;
   overflow-wrap: anywhere;
 }
@@ -835,7 +824,7 @@ dialog .note {
   height: 9px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #ffffff22;
+  background: var(--thumb);
   border: 2px solid transparent;
   background-clip: padding-box;
   border-radius: 6px;

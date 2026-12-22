@@ -669,6 +669,9 @@ impl Response {
             self.usage = Some(json!({
                 "input": v["usage"]["input_tokens"].as_u64(),
                 "output": v["usage"]["output_tokens"].as_u64(),
+                "cached": v["usage"]["cached_input_tokens"].as_u64()
+                    .or_else(||v["usage"]["cache_read_input_tokens"].as_u64()),
+                "cache_write": v["usage"]["cache_creation_input_tokens"].as_u64(),
             }));
         }
         for k in ["thread_id", "session_id", "conversation_id"] {
@@ -848,10 +851,67 @@ async fn run_once(
     directory: &std::path::Path,
     args: Vec<String>,
     input: String,
-    mut update: impl FnMut(&str, &str),
+    update: impl FnMut(&str, &str),
 ) -> Result<Response, String> {
     let path =
         executable(agent).ok_or_else(|| format!("没有找到 {agent}，请先安装并登录原生 CLI"))?;
+    run_path(agent, path, directory, args, input, update).await
+}
+
+#[tauri::command]
+pub async fn test_connection(
+    provider: String,
+    executable: String,
+    model: String,
+) -> Result<(), String> {
+    if !model.is_empty() && !valid_model(&model) {
+        return Err("模型 ID 无效".into());
+    }
+    let path = resolve(&provider, &executable).ok_or("未找到 CLI，请先检测启动")?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (mut args, input) = request(
+        &provider,
+        None,
+        (!model.is_empty()).then_some(model.as_str()),
+        "Reply only with OK. Do not use any tools or inspect files.",
+    );
+    match provider.as_str() {
+        "codex" => {
+            args[2] = "read-only".into();
+            args.splice(
+                1..1,
+                ["--ephemeral".into(), "-c".into(), "mcp_servers={}".into()],
+            );
+        }
+        "claude" => args.extend([
+            "--no-session-persistence".into(),
+            "--strict-mcp-config".into(),
+            "--tools".into(),
+            String::new(),
+        ]),
+        "agy" => args.extend(["--mode".into(), "plan".into()]),
+        _ => return Err("未知工具".into()),
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        run_path(&provider, path, dir.path(), args, input, |_, _| {}),
+    )
+    .await
+    .map_err(|_| "连接超时，请检查网络和服务商")??;
+    if let Some(e) = result.error {
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn run_path(
+    agent: &str,
+    path: PathBuf,
+    directory: &std::path::Path,
+    args: Vec<String>,
+    input: String,
+    mut update: impl FnMut(&str, &str),
+) -> Result<Response, String> {
     let mut command = command_for(path.clone());
     command
         .current_dir(directory)

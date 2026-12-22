@@ -1,4 +1,4 @@
-param([ValidateSet('run','build','test','release')][string]$Action = 'run')
+param([ValidateSet('run','build','test','release','package')][string]$Action = 'run')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 function Invoke-DockTool {
@@ -31,8 +31,31 @@ if ($gnu -and (Test-Path "$mingw\bin\gcc.exe")) {
 }
 if (!(Test-Path 'node_modules/esbuild')) { Invoke-DockTool 'npm.cmd' @('ci') }
 Invoke-DockTool 'node' @('build.mjs')
-if ($Action -eq 'release') {
+if ($Action -in 'release','package') {
   Invoke-DockTool 'cargo' @('build','--locked','--release')
+  if ($Action -eq 'package') {
+    if (!(rustc -vV | Select-String 'host: x86_64-pc-windows-')) { throw 'Windows x64 packaging requires an x64 Windows Rust host.' }
+    $version = (Get-Content -LiteralPath 'tauri.conf.json' -Raw | ConvertFrom-Json).version
+    $bundle = "TernDock-$version-windows-x64"
+    $output = "release/$bundle"
+    $installer = "TernDock_${version}_x64-setup.exe"
+    $bundleArgs = @('bundle','--ci','--bundles','nsis')
+    if ($gnu) {
+      $config = '{"bundle":{"resources":{"LICENSE":"LICENSE","NOTICE":"NOTICE","target/release/WebView2Loader.dll":"WebView2Loader.dll"}}}'
+      [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'target/bundle-windows.json'), $config)
+      $bundleArgs += @('--config','target/bundle-windows.json')
+    }
+    Invoke-DockTool '.\node_modules\.bin\tauri.cmd' $bundleArgs
+    New-Item -ItemType Directory -Force -Path $output | Out-Null
+    Copy-Item -LiteralPath "target/release/bundle/nsis/$installer" -Destination 'release' -Force
+    Copy-Item -LiteralPath 'target/release/terndock.exe' -Destination "$output/TernDock.exe" -Force
+    if ($gnu) { Copy-Item -LiteralPath 'target/release/WebView2Loader.dll' -Destination $output -Force }
+    Copy-Item -LiteralPath 'README.md','LICENSE','NOTICE','plugins' -Destination $output -Recurse -Force
+    Compress-Archive -LiteralPath $output -DestinationPath "release/$bundle.zip" -Force
+    Get-FileHash -Algorithm SHA256 -LiteralPath "release/$bundle.zip","release/$installer" |
+      ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
+      Set-Content -Encoding ascii -LiteralPath "release/TernDock-$version-SHA256.txt"
+  }
   return
 }
 Invoke-DockTool 'cargo' @('build','--locked')
