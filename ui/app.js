@@ -835,7 +835,7 @@ async function startIn(dir, agent, initial = '') {
   query = '';
   homeDir = dir;
   lastAgent = agent;
-  drafts.set(c.id, initial);
+  if (initial) drafts.set(c.id, initial);
   if (initial === idea) idea = '';
   await go(c.id);
   return c.id;
@@ -1141,7 +1141,7 @@ function newChat(p = lastAgent, initial = '') {
     query = '';
     if (initial === idea) idea = '';
     if (!panel.hidden && filter) filter = dir;
-    drafts.set(c.id, initial);
+    if (initial) drafts.set(c.id, initial);
     await go(c.id);
   });
   $('.choose').onclick = guard(async () =>
@@ -1158,32 +1158,48 @@ function message(m) {
     return `<div class="failure">${icon(TriangleAlert)}<span>${/\b50[234]\b/.test(m.text) ? '模型服务暂不可用，请检查服务商或稍后重试。 ' : ''}${esc(m.text)}</span><button class="link" data-action="settings" data-agent="${esc(m.agent)}">检查设置</button></div>`;
   return `<article class="${m.role}"><b>${m.role === 'user' ? '我' : logo(m.agent) + names[m.agent]}</b><div class="body">${m.role === 'user' ? esc(m.text) : md.render(m.text)}</div></article>`;
 }
+function conversationIntro(c, taskTitle) {
+  const suggestions = ['了解项目结构', '检查本地改动', '运行项目测试'];
+  return `<div class="intro">
+    ${taskTitle ? `<span class="task-mark">${icon(marks[c.status], 23)}</span>` : '<img src="terndock.png" alt="">'}
+    <h2>${esc(taskTitle || '开始新对话')}</h2>
+    <p class="intro-project" title="${esc(c.dir)}">${icon(Folder, 14)}<span>${esc(base(c.dir))}</span></p>
+    ${taskTitle ? '' : `<div class="row suggestions">${suggestions.map((s) => `<button class="btn" data-action="suggest">${s}</button>`).join('')}</div>`}
+  </div>`;
+}
 function conversation() {
   const c = chat,
     running = jobs.has(c.id) || c.status === 'running';
   const selectedModel = c.models?.[c.agent] || '默认模型';
   const transfer = contexts.get(c.id) ?? handoff(c);
   const failed = c.messages.at(-1)?.role === 'error';
-  if (!c.messages.length && c.title !== '新对话' && !drafts.has(c.id)) drafts.set(c.id, c.title);
+  const taskTitle = !c.messages.length && c.title !== '新对话' ? c.title : '';
+  // A title is a placeholder draft until the user actually edits the prompt.
+  const prompt = drafts.get(c.id) ?? taskTitle;
   view.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><span class="model-chip" title="当前模型">${logo(c.agent, 14)}<span>${esc(selectedModel)}</span></span><div class="grow"></div>${badge(c.status)}
  ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${button('options', Ellipsis, '对话选项')}` : ''}</div>
- <div id="scroll"><section id="messages">${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : `<div class="intro"><img src="terndock.png"><h2>今天想在 ${esc(base(c.dir))} 做什么？</h2><p>直接输入任务，或选择一个起点</p><div class="row">${['了解项目结构', '检查本地改动', '运行项目测试'].map((s) => `<button class="btn" data-action="suggest">${s}</button>`).join('')}</div></div>`}
+ <div id="scroll"><section id="messages">${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : conversationIntro(c, taskTitle)}
  ${running ? '<article id="live"><b></b><div class="body"></div></article>' : failed ? '<button class="link" data-action="retry">重新编辑上一条消息</button>' : ''}</section></div>
  <section id="bottom"><div class="composer">
  ${!running && transfer ? `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}发送时交接给 ${names[c.agent]} · <span id="count">${transfer.length}</span> 字符 · 查看或编辑</summary><textarea id="context" maxlength="12000">${esc(transfer)}</textarea><button class="link" data-action="clear">不携带交接内容</button></details>` : ''}
- <textarea id="prompt" placeholder="${running ? '可以先写下一条消息…' : '输入任务，Enter 发送，Shift + Enter 换行'}" rows="2">${esc(drafts.get(c.id) || '')}</textarea>
+ <textarea id="prompt" placeholder="${running ? '可以先写下一条消息…' : '输入任务，Enter 发送，Shift + Enter 换行'}" rows="2">${esc(prompt)}</textarea>
  <div class="row">${agentButton('agent', c.agent, running)}${modelButton('model', c.models?.[c.agent], running)}
  <button class="ico agent-pref" title="配置当前 Agent" aria-label="配置当前 Agent" data-action="settings">${icon(Settings, 15)}</button><small>${running ? '执行中' : !agents.includes(c.agent) ? agentNote(c.agent) : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>
  ${running ? button('stop', Square, '停止执行', 'send stop') : button('send', ArrowUp, '发送', 'send')}</div></div></section></div>`;
   addPromptMenu();
   const input = $('#prompt');
-  input.oninput = () => {
-    drafts.set(c.id, input.value);
+  const suggestions = $('.intro .suggestions');
+  function updateInput() {
+    if (suggestions) suggestions.hidden = !!input.value.trim();
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight, 160) + 'px';
     if (!running) $('.send').disabled = !input.value.trim() || !agents.includes(c.agent);
+  }
+  input.oninput = () => {
+    drafts.set(c.id, input.value);
+    updateInput();
   };
-  input.oninput();
+  updateInput();
   input.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !running) {
       e.preventDefault();

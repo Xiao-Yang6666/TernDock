@@ -565,8 +565,38 @@ h1 {
   width: 56px;
   border-radius: 12px;
 }
+.intro {
+  min-width: 0;
+  max-width: 100%;
+  text-align: center;
+}
+.intro .task-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--accent);
+}
 .intro h2 {
   font-size: 20px;
+  max-width: 100%;
+  text-wrap: balance;
+}
+.intro-project {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.intro-project span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.intro .suggestions[hidden] {
+  display: none;
 }
 .intro .row {
   margin-top: 16px;

@@ -134,7 +134,7 @@ try {
         }
         if (cmd === 'send') {
           c.status = 'running';
-          if (!c.messages.length) c.title = arg.text;
+          if (!c.messages.length && c.title === '新对话') c.title = arg.text;
           if (arg.context) c.messages.push({ role: 'handoff', agent: c.agent, text: arg.context });
           c.messages.push({ role: 'user', agent: c.agent, text: arg.text });
           const cb = callbacks.get(arg.events.id);
@@ -181,6 +181,9 @@ try {
   await click('#navigation [data-action=new]');
   await click('.choose');
   await page.waitForSelector('#prompt');
+  assert.equal(await page.innerText('.intro h2'), '开始新对话');
+  assert.equal(await page.innerText('.intro-project'), 'TernTTY');
+  assert.equal(await page.locator('[data-action=suggest]:visible').count(), 3);
   await page.waitForSelector('.file-row');
   await click('.folder-row');
   await click('.file-row:not(.folder-row)');
@@ -189,6 +192,7 @@ try {
   assert.match(await page.innerText('#reader'), /fn main/);
   await shot('preview');
   await page.fill('#prompt', '保留草稿');
+  assert.equal(await page.locator('[data-action=suggest]:visible').count(), 0);
   await page.evaluate(() => {
     window.savedPrompt = document.querySelector('#prompt');
   });
@@ -322,11 +326,16 @@ try {
   await page.fill('#rename input', '优化首页布局');
   await click('#rename button');
   await page.waitForSelector('.name:has-text("优化首页布局")');
+  assert.equal(await page.innerText('.intro h2'), '优化首页布局');
+  assert.equal(await page.inputValue('#prompt'), '优化首页布局');
+  assert.equal(await page.locator('[data-action=suggest]').count(), 0);
+  assert.equal(await page.getAttribute('.intro-project', 'title'), 'E:\\Dev\\TernTTY');
   await click('[data-action=board]');
   await page.waitForSelector('[data-status=todo] .card');
   await click('#projects');
   await click('#projects-options [role=option]:last-child');
   assert.match(await page.innerText('#projects'), /TernTTY/);
+  await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
   await shot('board');
   await page.locator('[data-status=todo] .card').dragTo(page.locator('[data-status=waiting]'));
   await page.waitForSelector('[data-status=waiting] .card');
@@ -368,6 +377,19 @@ try {
   await click('.card:has-text("明天整理日志")');
   await page.waitForSelector('.name:has-text("明天整理日志")');
   assert.equal(await page.inputValue('#prompt'), '明天整理日志');
+  assert.equal(await page.innerText('.intro h2'), '明天整理日志');
+  await page.fill('#prompt', '保留自己补充的要求');
+  await click('[data-action=rename]');
+  await page.fill('#rename input', '整理 <日志> & 归档');
+  await click('#rename button');
+  await page.waitForSelector('.intro h2:has-text("整理 <日志> & 归档")');
+  assert.equal(await page.inputValue('#prompt'), '保留自己补充的要求');
+  await page.fill('#prompt', '');
+  await click('[data-action=rename]');
+  await page.fill('#rename input', '今天整理日志');
+  await click('#rename button');
+  await page.waitForSelector('.intro h2:has-text("今天整理日志")');
+  assert.equal(await page.inputValue('#prompt'), '');
   assert.equal(await page.locator('.assistant').count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');

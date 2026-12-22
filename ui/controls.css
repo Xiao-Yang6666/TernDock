@@ -355,6 +355,7 @@ select.task-edit {
 }
 @media (max-height: 660px) {
   .with-board .intro .row,
+  .with-board .intro .task-mark,
   .with-board .intro img {
     display: none;
   }

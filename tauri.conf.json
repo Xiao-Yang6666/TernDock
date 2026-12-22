@@ -1,6 +1,6 @@
 {
   "productName": "TernDock",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "app.terndock.desktop",
   "build": { "frontendDist": "dist" },
   "app": {
