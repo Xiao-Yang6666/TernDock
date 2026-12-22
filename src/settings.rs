@@ -91,7 +91,7 @@ fn default_providers() -> HashMap<String, ProviderSettings> {
     .collect()
 }
 fn default_update_channel() -> String {
-    "stable".into()
+    if env!("CARGO_PKG_VERSION").contains('-') {"beta"} else {"stable"}.into()
 }
 fn default_update_repo() -> String {
     "Xiao-Yang6666/TernDock".into()

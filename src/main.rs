@@ -6,6 +6,7 @@ mod mcp;
 mod provider;
 mod settings;
 mod terminal;
+mod updates;
 mod workspace;
 
 use rusqlite::{Connection, params};
@@ -879,6 +880,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(terminal::Terminals::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -945,6 +947,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             overview,
+            updates::install_update,
             workspace_revision,
             probe_agent,
             provider::test_connection,

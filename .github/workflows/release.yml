@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to publish
-        required: true
+        description: Existing tag for a draft (leave blank to rehearse the current commit)
+        required: false
         type: string
 
 permissions:
@@ -16,7 +16,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+  SOURCE_REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
 
 jobs:
   verify:
@@ -26,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ env.SOURCE_REF }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,16 +39,16 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $desktop = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargo = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
-          if (!$version -or $env:RELEASE_TAG -cne "v$version" -or $version -cne $desktop -or $version -cne $cargo) {
+          if (!$version -or ($env:RELEASE_TAG -and $env:RELEASE_TAG -cne "v$version") -or $version -cne $desktop -or $version -cne $cargo) {
             throw "The release tag and application versions must agree"
           }
           "commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
       - run: npm ci
       - run: .\dev.ps1 test
   package:
-    needs: verify
-    permissions:
-      contents: write
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -55,15 +56,24 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
+            args: --bundles nsis
           - name: macOS
             os: macos-latest
+            args: --target universal-apple-darwin --bundles app,dmg
           - name: Linux
             os: ubuntu-22.04
+            args: --bundles deb,appimage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.verify.outputs.commit }}
+          ref: ${{ env.SOURCE_REF }}
+      - name: Record checkout
+        shell: bash
+        run: git rev-parse HEAD > source-${{ matrix.name }}.txt
+      - name: Prepare universal macOS targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -73,16 +83,64 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
       - run: npm ci
       - run: npm run build
-      - name: Build and publish bundle
-        uses: tauri-apps/tauri-action@v0
+      - name: Build signed updater packages
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run tauri -- build --ci ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          releaseName: TernDock ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          releaseBody: See the assets below for the desktop installers.
-          releaseDraft: true
-          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          updaterJsonPreferNsis: true
+          name: bundles-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 5
+          path: |
+            source-*.txt
+            target/**/release/bundle/nsis/*-setup.exe*
+            target/**/release/bundle/dmg/*.dmg
+            target/**/release/bundle/macos/*.app.tar.gz*
+            target/**/release/bundle/appimage/*.AppImage*
+            target/**/release/bundle/deb/*.deb
+  assemble:
+    needs: [verify, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          merge-multiple: true
+          path: artifacts
+      - name: Validate and combine all platforms
+        run: |
+          for os in Windows macOS Linux; do
+            test "$(cat artifacts/source-$os.txt)" = "$RELEASE_COMMIT"
+          done
+          export RELEASE_TAG="${RELEASE_TAG:-v$(node -p "require('./package.json').version")}"
+          node scripts/assemble-release.mjs
+          cd published && sha256sum -c SHA256SUMS
+      - name: Upload one draft after all checks
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+            gh release upload "$RELEASE_TAG" published/* --clobber
+          else
+            gh release create "$RELEASE_TAG" published/* --draft --verify-tag --title "TernDock $RELEASE_TAG" --notes-file RELEASE.md "${flags[@]}"
+          fi

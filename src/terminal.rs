@@ -18,6 +18,9 @@ struct Session {
 #[derive(Clone, Default)]
 pub struct Terminals(Arc<Mutex<HashMap<String, Session>>>);
 impl Terminals {
+    pub fn has_sessions(&self) -> Result<bool> {
+        Ok(!self.0.lock().map_err(err)?.is_empty())
+    }
     pub fn stop_all(&self) {
         if let Ok(mut sessions) = self.0.lock() {
             for (_, mut s) in sessions.drain() {
