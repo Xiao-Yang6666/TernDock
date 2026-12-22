@@ -113,3 +113,56 @@
   max-height: 160px;
   overflow: auto;
 }
+
+#commands > input, #budget-count {
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+#input-budget, #update-result, #send-review .row {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+#update-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+#update-result small {
+  flex-basis: 100%;
+  user-select: text;
+}
+#modal:has(#commands) {
+  width: min(560px, 92vw);
+  margin-top: 12vh;
+  padding: 16px;
+}
+#commands input {
+  width: 100%;
+  margin: 12px 0 8px;
+}
+#commands [role=listbox] {
+  overflow: auto;
+  max-height: 45vh;
+  margin-bottom: 10px;
+}
+#commands button {
+  width: 100%;
+  justify-content: space-between;
+  padding: 9px 10px;
+  font-size: 13px;
+}
+#commands span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#commands [aria-selected=true] {
+  background: var(--selection);
+  color: var(--accent);
+}
+#commands kbd {flex: none}
+.usage-report {max-height: 72vh; overflow: auto}

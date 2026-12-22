@@ -142,6 +142,41 @@ pub(crate) async fn git(dir: &str, args: &[&str], limit: usize) -> Result<Vec<u8
     .await
     .map_err(|_| "Git 操作超时，请刷新后查看状态".to_owned())?
 }
+pub async fn create_worktree(dir: &str) -> Result<String> {
+    let prefix = git(dir, &["rev-parse", "--show-prefix"], 8192).await?;
+    if !prefix.iter().all(|b| matches!(b, b'\r' | b'\n')) {
+        return Err("请先打开 Git 仓库根目录，再创建隔离工作区".into());
+    }
+    let root = Path::new(dir);
+    let parent = root.parent().ok_or("无法在项目旁创建目录")?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let short = &id[..12];
+    let dest = parent.join(format!(
+        "{}-td-{short}",
+        root.file_name().ok_or("无效项目名")?.to_string_lossy()
+    ));
+    let path = dest.to_str().ok_or("项目路径无法编码")?;
+    if dest.try_exists().map_err(err)? {
+        return Err("目标目录已存在".into());
+    }
+    git(
+        dir,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            &format!("terndock/{short}"),
+            "--",
+            path,
+            "HEAD",
+        ],
+        8192,
+    )
+    .await
+    .map_err(|e| format!("创建隔离工作区失败，请检查 git worktree list 和 {path}。{e}"))?;
+    Ok(path.to_owned())
+}
 pub async fn head(dir: &str) -> Option<String> {
     let raw = timeout(
         Duration::from_millis(1200),
@@ -399,5 +434,55 @@ mod tests {
         let shown = text_preview(data);
         assert_eq!(shown["truncated"], true);
         assert_eq!(shown["content"].as_str().unwrap().len(), MAX - 1);
+    }
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+    #[tokio::test]
+    async fn isolated_checkout_uses_only_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("test project");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        let dir = root.to_str().unwrap();
+        git(dir, &["init", "-q"], 1024).await.unwrap();
+        std::fs::write(root.join("file"), "original").unwrap();
+        git(dir, &["add", "file"], 1024).await.unwrap();
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ],
+            1024,
+        )
+        .await
+        .unwrap();
+        std::fs::write(root.join("file"), "draft").unwrap();
+        assert!(
+            create_worktree(root.join("folder").to_str().unwrap())
+                .await
+                .is_err()
+        );
+        let path = create_worktree(dir).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&path).join("file")).unwrap(),
+            "original"
+        );
+        assert_eq!(std::fs::read_to_string(root.join("file")).unwrap(), "draft");
+        assert!(
+            git(&path, &["branch", "--show-current"], 1024)
+                .await
+                .unwrap()
+                .starts_with(b"terndock/")
+        );
     }
 }

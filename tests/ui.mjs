@@ -109,6 +109,7 @@ try {
         const c = chats.find((c) => c.id === arg.id);
         if (cmd === 'workspace_revision') return [1, 1];
         if (cmd === 'questions') return [];
+        if (cmd === 'install_update') throw Error('模拟签名验证失败');
         if (cmd === 'probe_agent') return { version: '2.1.0', path: 'C:/test/claude.exe' };
         if (cmd === 'codex_models') return ['gpt-6.3-astra', 'gpt-6.2-sol'];
         if (cmd === 'settings_get')
@@ -386,6 +387,11 @@ try {
   const shot = (name) => page.screenshot({ path: 'target/ui/' + name + '.png' });
   await page.waitForSelector('.launch');
   await shot('home');
+  await page.keyboard.press('Control+Shift+p');
+  await page.fill('#commands input', '请检查本次');
+  await page.press('#commands input', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#idea').value === '请检查本次改动');
+  await page.fill('#idea', '');
   const notes = '[data-action="plugin:notes"]';
   for (const action of ['new', 'settings', 'board', 'git-log', 'inbox', 'open']) {
     assert.equal(await page.locator(`button[data-action="${action}"]`).count(), 1, action);
@@ -427,6 +433,20 @@ try {
   await click('[data-probe=claude]');
   await page.waitForSelector('[data-status-text=claude]:has-text("启动正常")');
   await shot('settings');
+  await page.route('https://api.github.com/**', route => route.fulfill({
+    json: { tag_name: 'v99.0.0', assets: [{name:'latest.json'}] },
+    headers: {'Access-Control-Allow-Origin':'*'},
+  }));
+  await click('[data-pref=updates]');
+  await click('[data-action=update-check]');
+  await click('#update-result button');
+  await click('#update-result button:has-text("确认安装")');
+  await page.waitForSelector('#update-result:has-text("模拟签名验证失败")');
+  await page.fill('#update-repo', 'team/custom');
+  await click('[data-action=update-check]');
+  await page.waitForSelector('#update-result a');
+  assert.equal(await page.locator('#update-result button').count(), 0);
+  await page.fill('#update-repo', 'Xiao-Yang6666/TernDock');
   const mode = (value) => click(`input[name=theme][value=${value}]`);
   const accent = (value) => click(`input[name=accent][value=${value}]`);
   const expectTheme = async (theme, accent) => {
@@ -891,6 +911,23 @@ try {
   assert.ok(await page.isVisible('.workspace-menu button:has-text("复制完整路径")'));
   await page.keyboard.press('Escape');
   await page.waitForSelector('.workspace-menu', { state: 'hidden' });
+  await page.fill('#prompt', '等待');
+  await page.click('#view .send');
+  await page.waitForSelector('#view .stop');
+  await page.click('#peer-prompt');
+  await page.fill('#prompt', '并行修改');
+  await page.click('#view .send');
+  await page.waitForSelector('#send-review:has-text("同一目录")');
+  await click('#isolate');
+  await page.waitForSelector('#create-worktree');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#prompt'), '并行修改');
+  await page.click('#view .send');
+  await click('#send-once');
+  await page.waitForSelector('#view .user:has-text("并行修改")');
+  await page.click('#peer-prompt');
+  await page.click('#view .stop');
+  await page.waitForSelector('#view .stop',{state:'hidden'});
   assert.deepEqual(errors, []);
   console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');
 } finally {

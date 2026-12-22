@@ -60,8 +60,16 @@ export function usageLabel(c) {
     '</button>'
   );
 }
+const budgetKey = (chat) => 'terndock.input-budget.' + chat.id;
+export function taskBudget(chat) {
+  return Number(localStorage.getItem(budgetKey(chat))) || 0;
+}
+export function reportedInput(rows) {
+  return rows.reduce((sum, row) => sum + (row.input ?? 0), 0);
+}
 export async function showUsage(chat, invoke, dialog) {
   const rows = await invoke('task_usage', { id: chat.id });
+  const limit = taskBudget(chat);
   const latest = chat.messages.findLast((m) => m.role === 'assistant');
   const head =
     '<div class="usage-grid"><strong>工具</strong><span>输入</span><span>输出</span><span>缓存读取</span><span>缓存写入</span>';
@@ -87,6 +95,37 @@ export async function showUsage(chat, invoke, dialog) {
       rows.reduce((n, r) => n + r.turns, 0) +
       ' 条回复，其中 ' +
       rows.reduce((n, r) => n + r.reported, 0) +
-      ' 条报告了输入量。仅汇总 CLI 提供的数据，未报告的项显示为 —。不同工具的缓存统计口径可能不同，不能直接相加估算费用。</p></section>',
+      ' 条报告了输入量。未报告的项显示为 —。各工具对缓存的统计口径不同，不能直接推算费用。</p>' +
+      '<form id="input-budget" class="row"><label for="budget-count">任务输入提醒</label>' +
+      '<input type="number" min="1" step="1" max="999999999999" id="budget-count" placeholder="不提醒" value="' +
+      (limit || '') + '"><button class="btn">保存</button></form>' +
+      '<p id="budget-status" role="status">已报告 ' + number(reportedInput(rows)) +
+      ' 个输入 Token。达到设定值后，下次发送前提醒。清空并保存可关闭。</p>' +
+      '<button class="link" id="project-usage">查看同目录全部任务用量</button><div id="project-totals"></div></section>',
   );
+  const form = document.querySelector('#input-budget');
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const value = form.querySelector('input').value;
+    const status = document.querySelector('#budget-status');
+    try {
+      if (value) localStorage.setItem(budgetKey(chat), value);
+      else localStorage.removeItem(budgetKey(chat));
+      status.textContent = value ? '已保存，累计输入达到 ' + number(Number(value)) + ' 时提醒。' : '已关闭任务输入提醒。';
+    } catch { status.textContent = '保存失败，本地存储不可用。'; }
+  };
+  const project = document.querySelector('#project-usage');
+  project.onclick = async () => {
+    project.disabled = true;
+    project.textContent = '统计中…';
+    try {
+      const all = await invoke('task_usage', { id: chat.id, project: true });
+      project.nextElementSibling.innerHTML = '<h4>项目累计 · 含归档阶段</h4>' +
+        (all.length ? head + all.map(row).join('') + '</div>' : '<p>暂无回复</p>');
+      project.hidden = true;
+    } catch (e) {
+      project.textContent = '重试 · ' + String(e);
+      project.disabled = false;
+    }
+  };
 }

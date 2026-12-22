@@ -21,7 +21,7 @@ env:
 
 jobs:
   verify:
-    runs-on: windows-latest
+    runs-on: windows-2022
     outputs:
       commit: ${{ steps.source.outputs.commit }}
     steps:
@@ -46,6 +46,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          shared-key: windows-tests
+          cache-on-failure: true
       - run: npm ci
       - run: .\scripts\ensure-webview.ps1
       - run: .\dev.ps1 test
@@ -94,7 +96,33 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          APPLE_SIGNING_IDENTITY: "-"
         run: npm run tauri -- build --ci ${{ matrix.args }}
+      - if: runner.os == 'Windows'
+        run: .\scripts\ensure-webview.ps1
+      - name: Verify installed Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item target/release/bundle/nsis/*-setup.exe
+          $destination = Join-Path $env:RUNNER_TEMP 'TernDockSmoke'
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/S',"/D=$destination" -PassThru -Wait -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Installer exit $($process.ExitCode)" }
+          python scripts/smoke-mcp.py "$destination/terndock.exe"
+      - name: Verify both Mac architectures and run the packaged application
+        if: runner.os == 'macOS'
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/TernDock.app
+          lipo "$app/Contents/MacOS/terndock" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
+          python3 scripts/smoke-mcp.py "$app/Contents/MacOS/terndock"
+      - name: Verify the Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb -x target/release/bundle/deb/*.deb "$RUNNER_TEMP/deb"
+          python3 scripts/smoke-mcp.py "$RUNNER_TEMP/deb/usr/bin/terndock"
+          chmod +x target/release/bundle/appimage/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-mcp.py target/release/bundle/appimage/*.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: bundles-${{ matrix.name }}
@@ -126,7 +154,7 @@ jobs:
       - name: Validate and combine all platforms
         run: |
           for os in Windows macOS Linux; do
-            test "$(cat artifacts/source-$os.txt)" = "$RELEASE_COMMIT"
+            test "$(tr -d '\r' < artifacts/source-$os.txt)" = "$RELEASE_COMMIT"
           done
           export RELEASE_TAG="${RELEASE_TAG:-v$(node -p "require('./package.json').version")}"
           node scripts/assemble-release.mjs

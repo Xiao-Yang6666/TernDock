@@ -1,9 +1,29 @@
 import { readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, verify, createPublicKey } from 'node:crypto';
 import assert from 'node:assert/strict';
 
-const {version} = JSON.parse(readFileSync('tauri.conf.json'));
+const {version,plugins} = JSON.parse(readFileSync('tauri.conf.json'));
+const decode = value => Buffer.from(value,'base64');
+const keyData = decode(decode(plugins.updater.pubkey).toString().split('\n')[1]);
+assert.equal(keyData.length,42);
+const publicKey = createPublicKey({format:'jwk',key:{
+  kty:'OKP',crv:'Ed25519',x:keyData.subarray(10).toString('base64url')
+}});
+function verifyPackage(file, signature) {
+  const [comment, packet, trusted, global] = decode(signature).toString().trim().split(/\r?\n/);
+  assert.match(comment, /^untrusted comment:/);
+  assert.ok(trusted.startsWith('trusted comment: '));
+  const record=decode(packet);
+  assert.equal(record.length,74);
+  assert.deepEqual(record.subarray(2,10),keyData.subarray(2,10));
+  assert.equal(record.toString('ascii',0,2),'ED');
+  const digest=createHash('blake2b512').update(readFileSync(file)).digest();
+  const signed=record.subarray(10);
+  assert.ok(verify(null,digest,publicKey,signed),'Package signature mismatch: '+file);
+  assert.ok(verify(null,Buffer.concat([signed,Buffer.from(trusted.slice(17))]),publicKey,decode(global)),
+    'Signature metadata mismatch: '+file);
+}
 const tag = 'v' + version;
 assert.equal(process.env.RELEASE_TAG, tag);
 assert.match(process.env.RELEASE_COMMIT, /^[0-9a-f]{40}$/);
@@ -24,7 +44,7 @@ function bundle(suffix,name,platforms=[]) {
   copyFileSync(file,join(out,asset));
   if (!platforms.length) return;
   const signature=readFileSync(file+'.sig','utf8').trim();
-  assert.match(Buffer.from(signature,'base64').toString(),/^untrusted comment:/);
+  verifyPackage(file, signature);
   writeFileSync(join(out,asset+'.sig'), signature+'\n');
   for(const platform of platforms) manifest.platforms[platform]={signature,url:base+asset};
 }

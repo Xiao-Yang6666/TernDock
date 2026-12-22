@@ -40,14 +40,18 @@ if ($Action -in 'release','package') {
     $output = "release/$bundle"
     $installer = "TernDock_${version}_x64-setup.exe"
     $bundleArgs = @('bundle','--ci','--bundles','nsis')
+    $config = @{ bundle = @{createUpdaterArtifacts = [bool]$env:TAURI_SIGNING_PRIVATE_KEY} }
     if ($gnu) {
-      $config = '{"bundle":{"resources":{"LICENSE":"LICENSE","NOTICE":"NOTICE","target/release/WebView2Loader.dll":"WebView2Loader.dll"}}}'
-      [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'target/bundle-windows.json'), $config)
-      $bundleArgs += @('--config','target/bundle-windows.json')
+      $config.bundle.resources = @{LICENSE='LICENSE'; NOTICE='NOTICE'; 'target/release/WebView2Loader.dll'='WebView2Loader.dll'}
     }
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'target/bundle-windows.json'), ($config | ConvertTo-Json -Depth 5))
+    $bundleArgs += @('--config','target/bundle-windows.json')
     Invoke-DockTool '.\node_modules\.bin\tauri.cmd' $bundleArgs
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     Copy-Item -LiteralPath "target/release/bundle/nsis/$installer" -Destination 'release' -Force
+    if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+      Copy-Item -LiteralPath "target/release/bundle/nsis/$installer.sig" -Destination 'release' -Force
+    }
     Copy-Item -LiteralPath 'target/release/terndock.exe' -Destination "$output/TernDock.exe" -Force
     if ($gnu) { Copy-Item -LiteralPath 'target/release/WebView2Loader.dll' -Destination $output -Force }
     Copy-Item -LiteralPath 'README.md','LICENSE','NOTICE','plugins' -Destination $output -Recurse -Force

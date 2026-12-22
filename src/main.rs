@@ -318,6 +318,11 @@ async fn read_file(state: State<'_, Store>, id: String, relative: String) -> Res
     .map_err(err)?
 }
 #[tauri::command]
+async fn create_worktree(state: State<'_, Store>, id: String) -> Result<String> {
+    let dir = project(&state, &id)?;
+    workspace::create_worktree(&dir).await
+}
+#[tauri::command]
 async fn git_status(state: State<'_, Store>, id: String) -> Result<Value> {
     workspace::status(&project(&state, &id)?).await
 }
@@ -595,14 +600,33 @@ fn save_notes(state: State<Store>, id: String, revision: u64, body: String) -> R
     tx.commit().map_err(err)
 }
 #[tauri::command]
-fn task_usage(state: State<Store>, id: String) -> Result<Vec<Value>> {
-    let dock = state.lock().map_err(err)?;
-    let mut stmt = dock.db.prepare("WITH phases(doc) AS (
-        SELECT data FROM chats WHERE id=?1 UNION ALL SELECT snapshot FROM archives WHERE chat_id=?1
+async fn task_usage(
+    state: State<'_, Store>,
+    id: String,
+    project: Option<bool>,
+) -> Result<Vec<Value>> {
+    let path = state
+        .lock()
+        .map_err(err)?
+        .app_data_dir
+        .join("workspace.sqlite");
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(err)?;
+        usage_rows(&db, &id, project.unwrap_or(false))
+    })
+    .await
+    .map_err(err)?
+}
+fn usage_rows(db: &Connection, id: &str, project: bool) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare("WITH scope(id) AS (
+        SELECT id FROM chats WHERE (NOT ?2 AND id=?1) OR (?2 AND dir=(SELECT dir FROM chats WHERE id=?1))
+    ), phases(doc) AS (
+        SELECT data FROM chats JOIN scope USING(id) UNION ALL SELECT snapshot FROM archives JOIN scope ON chat_id=scope.id
     ) SELECT m.value->>'agent',count(*),count(m.value->>'$.usage.input'),sum(m.value->>'$.usage.input'),
         sum(m.value->>'$.usage.output'),sum(m.value->>'$.usage.cached'),sum(m.value->>'$.usage.cache_write')
         FROM phases,json_each(doc,'$.messages') m WHERE m.value->>'role'='assistant' GROUP BY 1").map_err(err)?;
-    stmt.query_map([id], |r| Ok(json!({"agent":r.get::<_,String>(0)?,"turns":r.get::<_,u64>(1)?,
+    stmt.query_map(params![id,project], |r| Ok(json!({"agent":r.get::<_,String>(0)?,"turns":r.get::<_,u64>(1)?,
         "reported":r.get::<_,u64>(2)?,"input":r.get::<_,Option<u64>>(3)?,"output":r.get::<_,Option<u64>>(4)?,
         "cached":r.get::<_,Option<u64>>(5)?,"cache_write":r.get::<_,Option<u64>>(6)?})))
         .map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
@@ -979,6 +1003,7 @@ fn main() {
             terminal::terminal_input,
             terminal::terminal_resize,
             terminal::terminal_stop,
+            create_worktree,
             git_status,
             git_history::git_history,
             git_file,
@@ -991,6 +1016,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usage_tracks_only_selected_project_and_counts_archived_turns() {
+        let dock = Dock::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut first = String::new();
+        for (dir, input) in [("repo", 7), ("repo", 4), ("elsewhere", 100)] {
+            let mut c = Chat::new(dir.into(), "codex".into());
+            c.messages.push(
+                serde_json::from_value(
+                    json!({"role":"assistant","agent":"codex","text":"ok","usage":{"input":input}}),
+                )
+                .unwrap(),
+            );
+            c.save(&dock.db).unwrap();
+            if first.is_empty() {
+                first = c.id.clone();
+                dock.db.execute("INSERT INTO archives SELECT id,1,1,title,'summary',data,'{}' FROM chats WHERE id=?",[&first]).unwrap();
+            }
+        }
+        assert_eq!(usage_rows(&dock.db, &first, false).unwrap()[0]["input"], 14);
+        let rows = usage_rows(&dock.db, &first, true).unwrap();
+        assert_eq!(rows[0]["input"], 18);
+        assert!(rows[0]["output"].is_null());
+    }
     #[test]
     fn legacy_display_is_scoped_to_old_codex_messages() {
         let mut c = Chat::new("project".into(), "codex".into());

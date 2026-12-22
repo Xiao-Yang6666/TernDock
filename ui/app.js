@@ -1,5 +1,6 @@
+import { commandPalette } from './commands.js';
 import { installExitGuard, localSession } from './session.js';
-import { diagnose, usageLabel, showUsage, newerVersion } from './diagnostics.js';
+import { diagnose, usageLabel, showUsage, newerVersion, taskBudget, reportedInput } from './diagnostics.js';
 import './session.css';
 import { setAppearance, appearancePage, bindAppearance } from './theme.js';
 import { installRails } from './rails.js';
@@ -18,6 +19,7 @@ import { invoke, Channel } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   House,
+  SquareTerminal,
   Archive,
   Columns3,
   Columns2,
@@ -346,7 +348,7 @@ function chrome() {
   });
   const active = chats.filter((c) => c.status === 'running').length;
   $('#top').innerHTML =
-    `<img src="terndock.png" alt=""><strong>TernDock</strong>${chat ? '<button class="center" data-action="quick-file">' + icon(Search, 14) + '<span>' + esc(base(chat.dir)) + ' · 快速打开文件</span><kbd>Ctrl P</kbd></button>' : ''}<div class="grow"></div><button id="dirty-files" data-action="dirty-files" hidden></button>`;
+    `<img src="terndock.png" alt=""><strong>TernDock</strong>${chat ? '<button class="center" data-action="quick-file">' + icon(Search, 14) + '<span>' + esc(base(chat.dir)) + ' · 快速打开文件</span><kbd>Ctrl P</kbd></button>' : ''}<div class="grow"></div>${button('commands', SquareTerminal, '命令面板 · Ctrl Shift P')}<button id="dirty-files" data-action="dirty-files" hidden></button>`;
   terminal.sync();
   ide.sync();
   rails.render(chats, historyPlugin.enabled);
@@ -1797,6 +1799,7 @@ async function edit(field, value, id = route) {
     drafts.delete(id);
     positions.delete(id);
     contexts.delete(id);
+    localStorage.removeItem('terndock.input-budget.' + id);
   }
   if (peer.task?.id === id) await refreshPeer(id);
   await go(route);
@@ -1830,12 +1833,40 @@ async function runLocal(action) {
     }),
   });
 }
-async function send() {
+function isolatedTask(c, draft) {
+  dialog('在隔离工作区中新建任务', '<p>将从当前 HEAD 创建同级目录和独立的 terndock/ 分支，仅支持 Git 仓库根目录。未提交的修改、原生会话和任务约定不会复制。原任务和草稿保留。</p>' +
+    '<p>新任务只复制输入框文字和当前模型，不会自动发送。后续合并和清理由你在 Git 中完成。</p>' +
+    '<div class="row"><button class="btn" data-action="cancel">取消</button><div class="grow"></div><button class="btn primary" id="create-worktree">创建工作区</button></div><p role="alert"></p>');
+  const create = $('#create-worktree');
+  create.onclick = async () => {
+    create.disabled = true;
+    create.textContent = '创建中…';
+    let dir;
+    try {
+      dir = await invoke('create_worktree', { id: c.id });
+      const task = await invoke('create', { dir, agent: c.agent, model: c.models?.[c.agent] || '', title: '新对话' });
+      if (draft) drafts.set(task.id, draft);
+      if (create.isConnected && modal.open) {
+        modal.close();
+        await go(task.id);
+      }
+      notify('已创建隔离工作区 · ' + dir);
+    } catch (e) {
+      const message = (dir ? '工作区已创建于 ' + dir + '，新建任务失败 · ' : '') + String(e);
+      if (!create.isConnected || !modal.open) return notify(message);
+      create.closest('div').nextElementSibling.textContent = message;
+      create.disabled = !!dir;
+      create.textContent = dir ? '工作区已创建' : '重新尝试';
+    }
+  };
+}
+const checking = new Set();
+async function send(approvedId) {
   const c = chat,
     id = c.id,
     text = $('#prompt').value.trim(),
     context = contexts.get(id) ?? $('#context')?.value ?? '';
-  if (!text || jobs.has(id)) return;
+  if (!text || jobs.has(id) || checking.has(id)) return;
   if (
     c.notes?.length > 8000 &&
     c.sessions[c.agent]?.notes_revision !== c.notes_revision &&
@@ -1846,6 +1877,35 @@ async function send() {
     return;
   }
   if (localCommand(text)) return runLocal(localCommand(text));
+  if (approvedId !== id) {
+    const budget = taskBudget(c);
+    let input = 0;
+    if (budget) {
+      checking.add(id);
+      try { input = reportedInput(await invoke('task_usage', { id })); }
+      finally { checking.delete(id); }
+      if (chat !== c || $('#prompt')?.value.trim() !== text || modal.open) return;
+    }
+    const normalize = (dir) => /^[a-z]:[\\/]/i.test(dir) ? dir.replaceAll('\\', '/').toLowerCase().replace(/\/+$/, '') : dir.replace(/\/+$/, '');
+    const active = chats.filter(t => t.id !== id && normalize(t.dir) === normalize(c.dir) &&
+      (jobs.has(t.id) || t.status === 'running'));
+    const over = budget && input >= budget;
+    if (active.length || over) {
+      dialog('发送前确认', '<section id="send-review">' +
+        (over ? '<p>当前任务已报告 ' + input.toLocaleString() + ' 个输入 Token，达到提醒值 ' + budget.toLocaleString() + '。继续会产生新用量。</p>' : '') +
+        (active.length ? '<p>同一目录正在执行「' + active.map(t=>esc(t.title)).join('」「') +
+          '」。同时修改可能相互覆盖，Git 快照也可能混入其他任务的变更。</p>' : '') +
+        '<div class="row"><button class="btn" data-action="cancel">取消</button>' +
+        (active.length ? '<button class="btn" id="isolate">新建隔离任务…</button>' : '') +
+        '<div class="grow"></div><button class="btn primary" id="send-once">本次继续发送</button></div></section>');
+      if ($('#isolate')) $('#isolate').onclick = () => isolatedTask(c, text);
+      $('#send-once').onclick = guard(async () => {
+        modal.close();
+        if (chat?.id === id && $('#prompt')?.value.trim() === text) await send(id);
+      });
+      return;
+    }
+  }
   jobs.set(id, { activity: '正在启动', text: '' });
   drafts.delete(id);
   contexts.delete(id);
@@ -2043,6 +2103,7 @@ document.addEventListener('contextmenu', (e) => {
       ],
       ['归档历史', History, () => openHistory(c, dialog), '/history'],
       '-',
+      ['新建隔离任务…', GitBranch, async () => isolatedTask(await invoke('history', { id }), drafts.get(id))],
       ['复制项目路径', Copy, () => copy(c.dir)],
       tabs.includes(id) && ['关闭标签页', X, () => closeTab(id)],
       task?.dataset.tabId &&
@@ -2168,6 +2229,34 @@ function dialog(title, content) {
   modal.innerHTML = `<div class="row"><h2>${title}</h2><div class="grow"></div>${button('cancel', X, '关闭')}</div>${content}`;
   if (!modal.open) modal.showModal();
 }
+function showCommands() {
+  dismissMenu();
+  const entries = [
+    ['新建对话', () => newChat(lastAgent, route === 'home' ? idea : ''), 'Ctrl N'],
+    ['打开项目', async () => startIn(await pickProject(), lastAgent), 'Ctrl O'],
+    ...[...document.querySelectorAll('.rail-tool:not(:disabled)')].map(b => [
+      b.getAttribute('aria-label'), () => b.click(), b.title.split(' · ')[1]
+    ]),
+    ['外观与主题', () => settingsDialog('appearance')],
+    ['检查版本更新', () => settingsDialog('updates')],
+  ];
+  if (chat) entries.unshift(
+    ['快速打开文件', () => ide.search('file'), 'Ctrl P'],
+    ['查找符号', () => ide.search('symbol'), 'Ctrl Shift O'],
+    ['新建隔离任务 · Git Worktree', () => isolatedTask(chat, drafts.get(chat.id))],
+    ['归档并继续', () => runLocal('archive'), '/archive'],
+    ['查看归档历史', () => runLocal('history'), '/history'],
+    ['Token 用量与任务提醒', () => showUsage(chat, invoke, dialog)],
+  );
+  commandPalette(modal, dialog, [...entries, ...rails.commands()], fn => guard(fn)());
+}
+document.addEventListener('keydown', e => {
+  if (!modal.open && !e.isComposing && (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+    e.preventDefault();
+    e.stopPropagation();
+    showCommands();
+  }
+}, true);
 async function settingsDialog(preferred = chat?.agent || lastAgent) {
   const data = await invoke('settings_get');
   const cfg = data.settings;
@@ -2215,7 +2304,7 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
     <p>导出对话、问题、归档与已保存的设置，不包含项目文件、未发送草稿和插件文件。备份未加密，请妥善保管。</p><code id="backup-result" role="status"></code>
     <h3>插件</h3><code>${esc(data.plugin_root)}</code><p>右键工具栏中的插件图标可调整位置。外部插件支持文本面板和快捷指令，不会执行第三方命令。</p>
     ${data.plugins.map((p) => `<label class="pref-enable">${p.kind === 'builtin' ? '内置 · ' : ''}${esc(p.name)} · ${esc(p.version)}<small class="plugin-place">${rails.positionLabel(p)}</small><input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
-    <section data-page="updates" hidden><h2>版本更新</h2><p>当前版本 ${version} · GitHub Releases</p><label class="pref-enable">启动时检查更新<input type="checkbox" id="auto-update" ${cfg.auto_update ? 'checked' : ''}></label><label class="pref-field" for="update-repo">更新仓库</label><input id="update-repo" value="${esc(cfg.update_repo)}"><label class="pref-field" for="update-channel">更新通道</label><select id="update-channel"><option value="stable">稳定版</option><option value="beta">含测试版</option></select><div class="pref-field row"><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><span id="update-result"></span></div></section></div>
+    <section data-page="updates" hidden><h2>版本更新</h2><p>当前版本 ${version} · GitHub Releases</p><p>仅官方仓库支持签名更新。确认后才会下载，校验通过再安装并重启。Linux deb 请手动升级。</p><label class="pref-enable">启动时检查更新<input type="checkbox" id="auto-update" ${cfg.auto_update ? 'checked' : ''}></label><label class="pref-field" for="update-repo">更新仓库</label><input id="update-repo" value="${esc(cfg.update_repo)}"><label class="pref-field" for="update-channel">更新通道</label><select id="update-channel"><option value="stable">稳定版</option><option value="beta">含测试版</option></select><div class="pref-field row"><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><span id="update-result"></span></div></section></div>
     <footer class="row"><span role="status" id="pref-result"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary" type="submit">${icon(Check, 15)}保存设置</button></footer>`;
   modal.replaceChildren(form);
   const readAppearance = bindAppearance(form, modal);
@@ -2398,6 +2487,11 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       ),
     );
   const initialFields = otherFields();
+  const initialAppearance = JSON.stringify(readAppearance());
+  form.hasUnsavedChanges = () => initialFields !== otherFields() ||
+    initialAppearance !== JSON.stringify(readAppearance()) || initialLists !== JSON.stringify(lists);
+  for (const control of [q('#update-channel'), q('#update-repo')])
+    control.addEventListener('input', () => { q('#update-result').textContent = ''; });
   const initialLists = JSON.stringify(lists);
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -2465,6 +2559,53 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
   show(Object.hasOwn(pages, preferred) ? preferred : 'codex');
   if (!modal.open) modal.showModal();
 }
+function offerInstall(result, tag) {
+  const form = result.closest('form');
+  const install = document.createElement('button');
+  install.type = 'button';
+  install.className = 'btn primary';
+  install.textContent = '下载安装';
+  const status = document.createElement('small');
+  status.role = 'status';
+  result.append(install, status);
+  let confirmed = false;
+  install.onclick = async () => {
+    if (form.hasUnsavedChanges()) {
+      status.textContent = '请先保存设置，再重新检查更新。';
+      return;
+    }
+    if (ide.dirtyPaths().length || jobs.size || terminal.liveDirs().length || drafts.failed.size ||
+        archiving.size || [...answerDrafts.values()].some(Boolean)) {
+      status.textContent = '请先保存文件和草稿、处理未发出的回答，并结束运行中的任务、归档和终端。';
+      return;
+    }
+    if (!confirmed) {
+      confirmed = true;
+      install.textContent = '确认安装并重启';
+      status.textContent = '将更新至 ' + tag + '，安装完成后应用会重启。';
+      return;
+    }
+    const block = e => e.preventDefault();
+    modal.addEventListener('cancel', block);
+    form.inert = true;
+    status.textContent = '正在检查安装包…';
+    try {
+      const progress = new Channel();
+      progress.onmessage = ({ received, total, verified }) => {
+        status.textContent = verified ? '签名已验证，正在安装…' : '正在下载 ' +
+          (total ? Math.floor(100 * received / total) + '%' : (received / 1048576).toFixed(1) + ' MiB');
+      };
+      await invoke('install_update', { tag, progress });
+    } catch (e) {
+      status.textContent = '更新未完成 · ' + String(e);
+      install.textContent = '重新尝试';
+      confirmed = false;
+    } finally {
+      form.inert = false;
+      modal.removeEventListener('cancel', block);
+    }
+  };
+}
 async function checkLatestUpdate(startup) {
   const result = $('#update-result');
   if (!startup && !result) return;
@@ -2481,12 +2622,14 @@ async function checkLatestUpdate(startup) {
       `https://api.github.com/repos/${encodedRepo}/releases${beta ? '' : '/latest'}`,
       { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(12000) },
     );
-    if (response.status === 404) throw Error('未找到公开仓库或可用版本');
+    if (response.status === 404) throw Error(beta ? '未找到公开仓库或可用版本' : '暂无公开稳定版，请核对仓库或切换至含测试版通道');
+    if ([403, 429].includes(response.status)) throw Error('GitHub 访问受限，请稍后再试');
     if (!response.ok) throw Error('GitHub 暂时不可用');
     const payload = await response.json();
+    if (!startup && (repo !== $('#update-repo')?.value.trim() || beta !== ($('#update-channel')?.value === 'beta'))) return;
     const release = beta
       ? payload
-          .filter((r) => !r.draft && r.tag_name)
+          .filter((r) => !r.draft && newerVersion(r.tag_name, '0.0.0-0'))
           .reduce((best, r) => (!best || newerVersion(r.tag_name, best.tag_name) ? r : best), null)
       : payload;
     if (!release?.tag_name) throw Error('没有找到发布版本');
@@ -2498,6 +2641,9 @@ async function checkLatestUpdate(startup) {
     result.innerHTML = !newer
       ? '已是最新版本'
       : `<a href="https://github.com/${encodedRepo}/releases" target="_blank">发现 ${esc(release.tag_name)}，打开发布页${icon(ExternalLink, 12)}</a>`;
+    if (newer && repo === 'Xiao-Yang6666/TernDock' &&
+        release.assets?.some(a => a.name === 'latest.json'))
+      offerInstall(result, release.tag_name);
   } catch (error) {
     if (!startup) result.textContent = String(error.message || error);
   }
@@ -2512,6 +2658,9 @@ document.addEventListener(
     switch (action) {
       case 'terminal':
         await terminal.toggle();
+        break;
+      case 'commands':
+        showCommands();
         break;
       case 'quick-file':
         ide.search('file');

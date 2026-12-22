@@ -1,6 +1,8 @@
 use crate::{Result, Store, err, terminal::Terminals};
 use serde_json::{Value, json};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use tauri::Manager;
 use tauri::{AppHandle, State, ipc::Channel};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -34,6 +36,10 @@ pub async fn install_update(
     tag: String,
     progress: Channel<Value>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if app.env().appimage.is_none() {
+        return Err("请从发布页下载 deb 包，使用系统软件管理器升级".into());
+    }
     idle(&state, &terminals)?;
     let updater = app
         .updater_builder()

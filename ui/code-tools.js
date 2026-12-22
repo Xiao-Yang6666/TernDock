@@ -473,7 +473,7 @@ export function codeTools({
       if (modal.open || e.isComposing || !session()) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
-      if (mod && k === 'p') {
+      if (mod && !e.shiftKey && k === 'p') {
         e.preventDefault();
         search('file');
       } else if (mod && e.shiftKey && k === 'f') {

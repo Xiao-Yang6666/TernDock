@@ -7,7 +7,10 @@ import { resolve, dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
-const root = mkdtempSync(resolve('target/smoke/db-'));
+// Keep WebView2's profile on the user volume. The hosted runner's workspace is a separate drive.
+const root = mkdtempSync(process.env.CI && process.env.LOCALAPPDATA
+  ? resolve(process.env.LOCALAPPDATA, 'TernDock-smoke-')
+  : resolve('target/smoke/db-'));
 mkdirSync(resolve(root, 'project/src'), { recursive: true });
 mkdirSync(resolve(root, 'plugins/example-panel'), { recursive: true });
 writeFileSync(
@@ -84,11 +87,11 @@ async function launch(check) {
     ...process.env,
     TERNDOCK_TEST_DIR: root,
     WEBVIEW2_USER_DATA_FOLDER: resolve(root, 'profile'),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port +
+      ' --disable-gpu --disable-background-timer-throttling --disable-renderer-backgrounding',
   };
   for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
-  env.PATH =
-    mockDir + ';' + process.env.SystemRoot + '\\System32;' + process.env.SystemRoot + ';' + gitDir;
+  env.PATH = [mockDir, gitDir, process.env.PATH].join(';');
   env.CODEX_HOME = resolve(root, 'mock-codex');
   const app = spawn(resolve('target/debug/terndock.exe'), [], { env, windowsHide: true });
   app.stderr.on('data', bytes => console.error(bytes.toString().slice(0, 500)));
@@ -100,6 +103,13 @@ async function launch(check) {
       try {
         browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1200 });
       } catch (error) { lastError = error; }
+    }
+    if (!browser) {
+      console.error('Startup state', { profile: existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
+        database: existsSync(resolve(root, 'workspace.sqlite')) });
+      console.error(execFileSync('powershell.exe', ['-NoProfile','-Command',
+        'Get-Process terndock,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,Responding,MainWindowTitle | Format-Table; exit 0'
+      ],{encoding:'utf8',windowsHide:true}));
     }
     assert(browser, 'WebView was not available: ' + lastError);
     let page;
@@ -317,7 +327,20 @@ await launch(async (page) => {
   await page.click('.usage-link');
   await page.waitForSelector('.usage-report:has-text("77")');
   await page.waitForSelector('.usage-report:has-text("42")');
+  await page.click('#project-usage');
+  await page.waitForSelector('#project-totals:has-text("77")');
   await page.screenshot({ path: 'target/ui/usage.png' });
+  await page.fill('#budget-count', '20');
+  await page.click('#input-budget button');
+  await page.keyboard.press('Escape');
+  await page.fill('#prompt', 'budget check');
+  await page.click('.send');
+  await page.waitForSelector('#send-review:has-text("达到提醒值")');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#prompt'), 'budget check');
+  await page.click('.usage-link');
+  await page.fill('#budget-count', '');
+  await page.click('#input-budget button');
   await page.keyboard.press('Escape');
   await turn('claude', 'CLAUDE_OK');
   await turn(null, 'CLAUDE_OK');

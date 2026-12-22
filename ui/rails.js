@@ -256,5 +256,9 @@ export function installRails({
     if (localStorage.getItem(key(p))) items.push(['恢复插件默认位置', RotateCcw, () => move(null)]);
     return [...items, '-'];
   }
-  return { configure, render, sync, handle, choose, selected, placementMenu, positionLabel };
+  function commands() {
+    return plugins.flatMap(p => p.id === 'git-history' || !p.capabilities.includes('composer') ? [] :
+      (p.prompts || []).map(text => [p.name + ' · ' + text, () => insert(text), '插入草稿']));
+  }
+  return { commands, configure, render, sync, handle, choose, selected, placementMenu, positionLabel };
 }

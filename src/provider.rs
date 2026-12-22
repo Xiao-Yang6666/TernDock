@@ -560,7 +560,37 @@ fn command_for(path: PathBuf) -> Command {
             .arg(path);
         command
     } else {
-        Command::new(path)
+        #[cfg(windows)]
+        {
+            Command::new(path)
+        }
+        #[cfg(unix)]
+        {
+            // Desktop launchers may omit the directory containing a CLI's Node interpreter.
+            let mut command = Command::new(&path);
+            let inherited = env::var_os("PATH").unwrap_or_default();
+            let mut dirs = env::split_paths(&inherited)
+                .filter(|d| d.is_absolute())
+                .collect::<Vec<_>>();
+            for extra in [
+                path.parent(),
+                Some(std::path::Path::new("/opt/homebrew/bin")),
+                Some(std::path::Path::new("/usr/local/bin")),
+                Some(std::path::Path::new("/usr/bin")),
+                Some(std::path::Path::new("/bin")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if extra.is_absolute() && !dirs.iter().any(|p| p == extra) {
+                    dirs.push(extra.to_path_buf());
+                }
+            }
+            if let Ok(value) = env::join_paths(dirs) {
+                command.env("PATH", value);
+            }
+            command
+        }
     }
 }
 
