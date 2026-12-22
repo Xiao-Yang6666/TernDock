@@ -1,0 +1,209 @@
+#local-commands {
+  padding: 4px 0 8px;
+  border-bottom: 1px solid var(--stroke);
+  margin: 0 0 6px;
+}
+#local-commands button {
+  width: 100%;
+  padding: 7px 9px;
+  justify-content: flex-start;
+  color: var(--text);
+}
+#local-commands button[hidden] {
+  display: none;
+}
+#local-commands button:hover,
+#local-commands button:focus-visible {
+  background: var(--soft);
+}
+#local-commands small {
+  margin-left: auto;
+}
+#local-commands svg,
+.phase-divider:hover {
+  color: var(--accent);
+}
+.phase-divider {
+  width: 100%;
+  margin: 4px 0 22px;
+  font-size: 12px;
+}
+.phase-divider::before,
+.phase-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--stroke);
+}
+#modal:has(#archive-form) {
+  width: min(590px, 94vw);
+  max-height: 92vh;
+}
+#archive-form {
+  font-size: 13px;
+}
+.phase-stats {
+  font-size: 12px;
+  margin: 6px 0 16px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#archive-form label:not(.row) {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+#archive-form :is(input:not([type='checkbox']), textarea, select) {
+  border: 1px solid var(--stroke);
+  background: #10151c;
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+#archive-form :is(input, textarea, select):focus {
+  border-color: var(--accent);
+}
+#phase-summary {
+  height: clamp(115px, 24vh, 215px);
+  line-height: 1.65;
+  resize: vertical;
+}
+#summary-options {
+  border-radius: 8px;
+  background: var(--faint);
+  padding: 10px 12px;
+}
+#summary-options summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+#summary-options summary small {
+  margin-left: 6px;
+}
+#summary-options .row {
+  margin-top: 9px;
+}
+#summary-model {
+  flex: 1;
+}
+#summary-options .excerpt summary {
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.excerpt pre {
+  max-height: 130px;
+  overflow: auto;
+}
+.git-opt {
+  margin: 14px 0 4px;
+  cursor: pointer;
+}
+.git-opt input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+#archive-error:not(:empty) {
+  margin-top: 10px;
+  color: #ffad98;
+  max-height: 78px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.archive-buttons {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--stroke);
+}
+#modal:has(#archive-browser) {
+  width: min(860px, 94vw);
+}
+#archive-browser:has(nav) {
+  display: grid;
+  grid-template-columns: minmax(175px, 27%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: min(525px, 68vh);
+  margin: 16px -22px -22px;
+  border-top: 1px solid var(--stroke);
+}
+#archive-browser nav {
+  background: #12171e;
+  border-right: 1px solid var(--stroke);
+  padding: 12px 9px;
+  overflow: auto;
+}
+#archive-browser nav button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  text-align: left;
+  padding: 12px;
+  gap: 5px;
+}
+#archive-browser nav strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#archive-browser button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--soft);
+}
+.archive-detail {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+.archive-tabs {
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--stroke);
+}
+.archive-tabs button {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+#archive-content {
+  padding: 20px 22px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  user-select: text;
+}
+#archive-content h3 {
+  margin: 12px 0;
+  font-size: 17px;
+}
+#archive-content pre,
+.excerpt pre {
+  font: inherit;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 8px 0;
+  user-select: text;
+}
+#archive-content .saved-patch {
+  font:
+    12px/1.65 Consolas,
+    monospace;
+}
+.saved-patch .added {
+  color: var(--accent);
+}
+.saved-patch .removed {
+  color: #ffad98;
+}
+.saved-entry + .saved-entry {
+  border-top: 1px solid var(--stroke);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.saved-entry b {
+  color: var(--accent);
+}
+@container (max-width: 510px) {
+  .contextbar [data-action='archive'] {
+    display: none;
+  }
+}

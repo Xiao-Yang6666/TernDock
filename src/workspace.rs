@@ -141,6 +141,115 @@ async fn git(dir: &str, args: &[&str], limit: usize) -> Result<Vec<u8>> {
     .await
     .map_err(|_| "Git 操作超时，请刷新后查看状态".to_owned())?
 }
+pub async fn head(dir: &str) -> Option<String> {
+    let raw = timeout(
+        Duration::from_millis(1200),
+        git(dir, &["rev-parse", "--verify", "HEAD"], 128),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let rev = String::from_utf8(raw).ok()?.trim().to_string();
+    valid_revision(&rev).then_some(rev)
+}
+fn valid_revision(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// This is a project snapshot. Other conversations can use the same directory.
+pub async fn archive_snapshot(dir: &str, base: Option<&str>) -> Result<Value> {
+    let mut value = status(dir).await?;
+    if value["available"] != true {
+        return Ok(value);
+    }
+    let head = head(dir).await;
+    let start = base.filter(|s| valid_revision(s)).or(head.as_deref());
+    value["head"] = json!(head);
+    value["base"] = json!(start);
+    value["from_start"] = json!(base.is_some() && base == start);
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--relative",
+    ];
+    if let Some(rev) = start {
+        args.push(rev);
+    }
+    args.extend(["--", "."]);
+    const LIMIT: usize = 256 * 1024;
+    match git(dir, &args, LIMIT).await {
+        Ok(mut raw) => {
+            value["patch_truncated"] = json!(raw.len() > LIMIT);
+            raw.truncate(LIMIT);
+            value["patch"] = json!(String::from_utf8_lossy(&raw));
+        }
+        Err(reason) => value["patch_error"] = json!(reason),
+    }
+    Ok(value)
+}
+
+// Only compare complete patches against an identical base. A path absent from
+// the new diff may have been reverted, so don't label it as a deleted file.
+pub fn compare_patches(previous: &Value, current: &Value) -> Option<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+    fn files(snapshot: &Value) -> Option<BTreeMap<String, &str>> {
+        if snapshot["patch_truncated"] != false || snapshot["truncated"] != false {
+            return None;
+        }
+        let mut files = BTreeMap::new();
+        let patch = snapshot["patch"].as_str()?;
+        for block in patch
+            .strip_prefix("diff --git ")
+            .unwrap_or(patch)
+            .split("\ndiff --git ")
+            .filter(|s| !s.is_empty())
+        {
+            let header = block.lines().next()?;
+            let path = header
+                .strip_prefix("a/")
+                .and_then(|paths| {
+                    paths
+                        .match_indices(" b/")
+                        .find_map(|(i, _)| (paths[..i] == paths[i + 3..]).then_some(&paths[..i]))
+                })
+                .unwrap_or(header);
+            files.insert(path.to_owned(), block.trim_end_matches('\n'));
+        }
+        for item in snapshot["entries"].as_array()? {
+            if item["xy"] == "??" {
+                files.insert(item["path"].as_str()?.to_owned(), "??");
+            }
+        }
+        Some(files)
+    }
+    if previous["base"].as_str()? != current["base"].as_str()? {
+        return None;
+    }
+    let a = files(previous)?;
+    let b = files(current)?;
+    let paths: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+    let delta: Vec<_> = paths
+        .iter()
+        .filter_map(|p| {
+            let change = match (a.get(*p), b.get(*p)) {
+                (None, Some(_)) => "新增差异",
+                (Some(_), None) => "差异消失",
+                (Some(x), Some(y)) if x != y => "差异更新",
+                _ => return None,
+            };
+            Some(format!("{change}  {p}"))
+        })
+        .collect();
+    Some(json!(delta))
+}
+
 pub async fn status(dir: &str) -> Result<Value> {
     let prefix = match git(dir, &["rev-parse", "--show-prefix"], 8192).await {
         Ok(bytes) => String::from_utf8(bytes)
@@ -235,6 +344,25 @@ pub async fn git_file(dir: &str, path: &str, action: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compare_only_compatible_snapshots() {
+        let old = json!({"base":"A","patch_truncated":false,"truncated":false,
+            "entries":[{"xy":"??","path":"文档.md"}],"patch":"diff --git a/app file.rs b/app file.rs\n+old\ndiff --git a/same b/same\n+same\n"});
+        let mut next = old.clone();
+        next["patch"] = json!(
+            "diff --git a/app file.rs b/app file.rs\n+new\ndiff --git a/same b/same\n+same\n"
+        );
+        next["entries"] = json!([]);
+        assert_eq!(
+            compare_patches(&old, &next).unwrap(),
+            json!(["差异更新  app file.rs", "差异消失  文档.md"])
+        );
+        next["patch_truncated"] = json!(true);
+        assert!(compare_patches(&old, &next).is_none());
+        next["patch_truncated"] = json!(false);
+        next["base"] = json!("B");
+        assert!(compare_patches(&old, &next).is_none());
+    }
     #[test]
     fn preview_boundaries() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));

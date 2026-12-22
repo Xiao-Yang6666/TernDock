@@ -12,6 +12,35 @@ fn main() {
         .to_string_lossy()
         .to_string();
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args
+        .iter()
+        .any(|a| a == "--ephemeral" || a == "--no-session-persistence")
+    {
+        assert!(
+            !args
+                .iter()
+                .any(|s| s.contains("workspace.sqlite") || s == "resume" || s == "--resume")
+        );
+        if name == "codex" {
+            assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        } else {
+            assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+        }
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        assert!(input.contains("CODEX_OK") && input.contains("AGY_OK"));
+        if args.iter().any(|s| s == "simulate-error") {
+            eprintln!("summary failed");
+            std::process::exit(1);
+        }
+        if args.iter().any(|s| s == "simulate-wait") {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+        println!(
+            r#"{{"type":"result","result":"已完成跨工具切换，待验证后续修改。","session_id":"ignored"}}"#
+        );
+        return;
+    }
     if name == "codex" {
         assert!(
             args.iter()
@@ -43,7 +72,11 @@ fn main() {
             "{}",
             r#"{"type":"thread.started","thread_id":"codex-test"}"#
         );
-        let reply = if args.contains(&"codex-test".to_owned()) && input.contains("CLAUDE_OK") {
+        let reply = if input.contains("NEXT_STAGE") {
+            assert!(!args.contains(&"resume".to_owned()));
+            assert!(input.contains("交接摘要确认") && !input.contains("AGY_OK"));
+            "FRESH_SESSION_OK"
+        } else if args.contains(&"codex-test".to_owned()) && input.contains("CLAUDE_OK") {
             "RESUMED_OK"
         } else {
             "CODEX_OK"
@@ -53,7 +86,10 @@ fn main() {
                 r#"{{"type":"item.completed","item":{{"id":"{phase}","type":"agent_message","text":"{reply}"}}}}"#
             );
         }
-        println!("{}", r#"{"type":"turn.completed"}"#);
+        println!(
+            "{}",
+            r#"{"type":"turn.completed","usage":{"input_tokens":77,"output_tokens":9}}"#
+        );
         return;
     }
     let stdin = std::io::stdin();

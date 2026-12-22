@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod archive;
 mod mcp;
 mod provider;
 mod settings;
@@ -33,6 +34,10 @@ struct Entry {
     text: String,
     #[serde(default)]
     event_aware: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<Value>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Session {
@@ -51,6 +56,12 @@ struct Chat {
     sessions: HashMap<String, Session>,
     #[serde(default)]
     models: HashMap<String, String>,
+    #[serde(default)]
+    archive_count: u32,
+    #[serde(default)]
+    brief: String,
+    #[serde(default)]
+    base_head: Option<String>,
 }
 impl Chat {
     fn new(dir: String, agent: String) -> Chat {
@@ -64,6 +75,9 @@ impl Chat {
             messages: vec![],
             sessions: HashMap::new(),
             models: HashMap::new(),
+            archive_count: 0,
+            brief: String::new(),
+            base_head: None,
         }
     }
     fn set_model(&mut self, value: &str) -> Result<()> {
@@ -84,6 +98,8 @@ impl Chat {
             agent: self.agent.clone(),
             text,
             event_aware: true,
+            model: self.models.get(&self.agent).cloned(),
+            usage: None,
         });
     }
     // Only project old 0.1.0 replies for viewing and handoff. Never save
@@ -113,6 +129,7 @@ impl Chat {
 struct Dock {
     db: Connection,
     stops: HashMap<String, Option<oneshot::Sender<()>>>,
+    summaries: HashMap<String, oneshot::Sender<()>>,
     processes: HashMap<String, provider::SharedProcess>,
     settings: settings::AppSettings,
     settings_path: Option<PathBuf>,
@@ -127,10 +144,12 @@ impl Dock {
         db.execute_batch("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY,title TEXT,dir TEXT,agent TEXT,status TEXT,updated INTEGER,data TEXT);
         CREATE INDEX IF NOT EXISTS recent ON chats(updated DESC);").map_err(err)?;
         mcp::init(&db)?;
+        archive::init(&db)?;
         db.execute_batch("DELETE FROM task_outcome;").map_err(err)?;
         let dock = Self {
             db,
             stops: HashMap::new(),
+            summaries: HashMap::new(),
             processes: HashMap::new(),
             settings: settings_path
                 .as_deref()
@@ -489,6 +508,9 @@ async fn send(
     context: String,
     events: Channel<Value>,
 ) -> Result<Chat> {
+    if matches!(text.trim(), "/archive" | "/history") {
+        return Err("请在对话中使用本地归档指令".into());
+    }
     if text.trim().is_empty() || context.chars().count() > 12000 {
         return Err("消息为空或交接内容过长".into());
     }
@@ -505,7 +527,7 @@ async fn send(
             chat: id.clone(),
             enabled: dock.settings.task_mcp,
         };
-        if chat.messages.is_empty() && chat.title == "新对话" {
+        if chat.archive_count == 0 && chat.messages.is_empty() && chat.title == "新对话" {
             chat.title = text
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -528,6 +550,9 @@ async fn send(
         (chat, bridge, answers)
     };
     let _ = events.send(json!({"activity":"正在启动","text":""}));
+    if chat.base_head.is_none() && chat.messages.iter().filter(|m| m.role == "user").count() == 1 {
+        chat.base_head = workspace::head(&chat.dir).await;
+    }
     let prompt = if context.trim().is_empty() {
         text
     } else {
@@ -603,7 +628,8 @@ async fn send(
     match result {
         Ok(out) => {
             if !out.text.trim().is_empty() {
-                chat.push("assistant", out.text)
+                chat.push("assistant", out.text);
+                chat.messages.last_mut().unwrap().usage = out.usage;
             }
             if let Some(error) = out.error {
                 chat.push("error", error)
@@ -730,6 +756,11 @@ fn main() {
             settings_save,
             create,
             history,
+            archive::archive_save,
+            archive::archive_list,
+            archive::archive_read,
+            archive::archive_summary,
+            archive::archive_cancel,
             change,
             send,
             stop,

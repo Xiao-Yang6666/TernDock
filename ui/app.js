@@ -1,10 +1,14 @@
 import './style.css';
 import './workspace.css';
 import './controls.css';
+import './archive.css';
+import { esc, names } from './format.js';
+import { openArchive, openHistory } from './archive.js';
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   House,
+  Archive,
   Columns3,
   Plus,
   Search,
@@ -51,14 +55,8 @@ import { version } from '../package.json';
 const md = new MarkdownIt({ html: false, breaks: true, linkify: false });
 md.disable(['image', 'link', 'autolink']);
 const $ = (s) => document.querySelector(s);
-const names = { codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity' };
 const stages = { todo: '待开始', running: '执行中', waiting: '待跟进', done: '已完成' };
 const marks = { todo: CircleDashed, running: LoaderCircle, waiting: Clock3, done: CheckCheck };
-const esc = (s) =>
-  String(s ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
 const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 function icon(paths, size = 16) {
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths
@@ -887,6 +885,7 @@ function home() {
     $('#idea').focus();
   });
   $('#begin').onclick = guard(async () => {
+    if (localCommand(idea)) return notify('请先打开要归档或查看历史的任务');
     if (!agents.includes(lastAgent)) return settingsDialog(lastAgent);
     const start = $('#begin');
     start.disabled = true;
@@ -1010,6 +1009,7 @@ async function syncTasks() {
     const data = await invoke('overview');
     if (gen !== generation) return;
     const latest = data.chats.find((t) => t.id === route);
+    if (chat && latest && !jobs.has(route)) chat.updated = latest.updated;
     if (chat && latest && latest.status !== chat.status && !jobs.has(route)) {
       chat.status = latest.status;
       const badgeEl = $('.contextbar .badge');
@@ -1159,6 +1159,10 @@ function message(m) {
   return `<article class="${m.role}"><b>${m.role === 'user' ? '我' : logo(m.agent) + names[m.agent]}</b><div class="body">${m.role === 'user' ? esc(m.text) : md.render(m.text)}</div></article>`;
 }
 function conversationIntro(c, taskTitle) {
+  if (c.archive_count)
+    return `<div class="intro phase-intro">
+    <span class="task-mark">${icon(Archive, 21)}</span><h2>第 ${c.archive_count + 1} 阶段</h2>
+    <button class="link" data-action="history">${icon(History, 14)}查看已归档的 ${c.archive_count} 个阶段</button></div>`;
   const suggestions = ['了解项目结构', '检查本地改动', '运行项目测试'];
   return `<div class="intro">
     ${taskTitle ? `<span class="task-mark">${icon(marks[c.status], 23)}</span>` : '<img src="terndock.png" alt="">'}
@@ -1175,25 +1179,35 @@ function conversation() {
   const failed = c.messages.at(-1)?.role === 'error';
   const taskTitle = !c.messages.length && c.title !== '新对话' ? c.title : '';
   // A title is a placeholder draft until the user actually edits the prompt.
-  const prompt = drafts.get(c.id) ?? taskTitle;
+  const prompt = drafts.get(c.id) ?? (c.archive_count ? '' : taskTitle);
   view.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><span class="model-chip" title="当前模型">${logo(c.agent, 14)}<span>${esc(selectedModel)}</span></span><div class="grow"></div>${badge(c.status)}
- ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${button('options', Ellipsis, '对话选项')}` : ''}</div>
- <div id="scroll"><section id="messages">${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : conversationIntro(c, taskTitle)}
+ ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${c.messages.length ? button('archive', Archive, '归档并继续 · /archive') : ''}${button('options', Ellipsis, '对话选项')}` : ''}</div>
+ <div id="scroll"><section id="messages">${c.archive_count && c.messages.length ? `<button class="phase-divider" data-action="history">${icon(History, 14)}已归档 ${c.archive_count} 个阶段 · 查看历史</button>` : ''}${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : conversationIntro(c, taskTitle)}
  ${running ? '<article id="live"><b></b><div class="body"></div></article>' : failed ? '<button class="link" data-action="retry">重新编辑上一条消息</button>' : ''}</section></div>
  <section id="bottom"><div class="composer">
  ${!running && transfer ? `<details class="transfer"><summary>${icon(ArrowRightLeft, 14)}发送时交接给 ${names[c.agent]} · <span id="count">${transfer.length}</span> 字符 · 查看或编辑</summary><textarea id="context" maxlength="12000">${esc(transfer)}</textarea><button class="link" data-action="clear">不携带交接内容</button></details>` : ''}
- <textarea id="prompt" placeholder="${running ? '可以先写下一条消息…' : '输入任务，Enter 发送，Shift + Enter 换行'}" rows="2">${esc(prompt)}</textarea>
+ <div id="local-commands" hidden><button data-action="archive">${icon(Archive, 15)}/archive<small>归档并继续</small></button><button data-action="history">${icon(History, 15)}/history<small>查看归档历史</small></button></div>
+ <textarea id="prompt" placeholder="${running ? '可以先写下一条消息…' : '输入任务，或键入 / 查看指令'}" rows="2">${esc(prompt)}</textarea>
  <div class="row">${agentButton('agent', c.agent, running)}${modelButton('model', c.models?.[c.agent], running)}
  <button class="ico agent-pref" title="配置当前 Agent" aria-label="配置当前 Agent" data-action="settings">${icon(Settings, 15)}</button><small>${running ? '执行中' : !agents.includes(c.agent) ? agentNote(c.agent) : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>
  ${running ? button('stop', Square, '停止执行', 'send stop') : button('send', ArrowUp, '发送', 'send')}</div></div></section></div>`;
   addPromptMenu();
   const input = $('#prompt');
   const suggestions = $('.intro .suggestions');
+  const commands = $('#local-commands');
   function updateInput() {
     if (suggestions) suggestions.hidden = !!input.value.trim();
+    const prefix = input.value.trim();
+    for (const b of commands.children)
+      b.hidden =
+        !prefix ||
+        !('/' + b.dataset.action).startsWith(prefix) ||
+        (running && b.dataset.action === 'archive');
+    commands.hidden = !commands.querySelector('button:not([hidden])');
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight, 160) + 'px';
-    if (!running) $('.send').disabled = !input.value.trim() || !agents.includes(c.agent);
+    if (!running)
+      $('.send').disabled = !prefix || (!localCommand(prefix) && !agents.includes(c.agent));
   }
   input.oninput = () => {
     drafts.set(c.id, input.value);
@@ -1201,6 +1215,29 @@ function conversation() {
   };
   updateInput();
   input.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (!commands.hidden && e.key === 'Escape') {
+      e.preventDefault();
+      commands.hidden = true;
+      return;
+    }
+    if (!commands.hidden && ['Tab', 'ArrowDown'].includes(e.key)) {
+      e.preventDefault();
+      commands.querySelector('button:not([hidden])').focus();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !commands.hidden && !localCommand(input.value)) {
+      e.preventDefault();
+      const choices = commands.querySelectorAll('button:not([hidden])');
+      if (choices.length === 1) choices[0].click();
+      else choices[0].focus();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && localCommand(input.value)) {
+      e.preventDefault();
+      guard(runLocal)(localCommand(input.value));
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !running) {
       e.preventDefault();
       $('.send').click();
@@ -1300,12 +1337,42 @@ async function edit(field, value, id = route) {
   }
   await go(route);
 }
+function localCommand(text) {
+  return /^\/(archive|history)$/.exec(text.trim())?.[1];
+}
+async function runLocal(action) {
+  const c = chat,
+    input = $('#prompt');
+  if (!c || !input) return;
+  if (input.value.trim().startsWith('/') && ('/' + action).startsWith(input.value.trim())) {
+    input.value = '';
+    input.oninput();
+  }
+  if (action === 'history') return openHistory(c, dialog);
+  if (jobs.has(c.id) || c.status === 'running') return notify('请等待当前执行结束或先停止执行');
+  if (!c.messages.length) {
+    if (modal.open) modal.close();
+    return notify('当前阶段还没有可以归档的对话');
+  }
+  openArchive(c, {
+    dialog,
+    providers: agents,
+    models: modelLists,
+    saved: guard(async (phase) => {
+      contexts.delete(c.id);
+      positions.delete(c.id);
+      if (route === c.id) await go(c.id);
+      notify(`第 ${phase} 阶段已归档，发送下一条消息时开启新会话`);
+    }),
+  });
+}
 async function send() {
   const c = chat,
     id = c.id,
     text = $('#prompt').value.trim(),
     context = contexts.get(id) ?? handoff(c);
   if (!text || jobs.has(id)) return;
+  if (localCommand(text)) return runLocal(localCommand(text));
   jobs.set(id, { activity: '正在启动', text: '' });
   drafts.delete(id);
   contexts.delete(id);
@@ -1672,6 +1739,10 @@ document.addEventListener(
       case 'send':
         await send();
         break;
+      case 'archive':
+      case 'history':
+        await runLocal(action);
+        break;
       case 'stop':
         b.disabled = true;
         await invoke('stop', { id: route });
@@ -1720,7 +1791,9 @@ document.addEventListener(
       case 'options':
         dialog(
           '对话选项',
-          `<p>${esc(chat.dir)}</p><button class="path" data-action="reset">${icon(History)}重新建立 ${names[chat.agent]} 会话</button><p>保留对话记录，下次发送可编辑交接内容。</p><button class="path danger" data-action="remove">${icon(Trash2)}删除本地对话</button>`,
+          `<p>${esc(chat.dir)}</p><button class="path" data-action="archive">${icon(Archive)}归档并继续 <kbd>/archive</kbd></button>
+          <button class="path" data-action="history">${icon(History)}归档历史 <kbd>/history</kbd></button>
+          <button class="path" data-action="reset">${icon(RotateCcw)}重新建立 ${names[chat.agent]} 会话</button><p>保留对话记录，下次发送可编辑交接内容。</p><button class="path danger" data-action="remove">${icon(Trash2)}删除本地对话</button>`,
         );
         break;
       case 'reset':
@@ -1730,7 +1803,7 @@ document.addEventListener(
       case 'remove':
         dialog(
           '删除本地对话？',
-          '<p>此操作无法撤销。原生 CLI 历史与项目文件会保留。</p><button class="btn danger" data-action="delete">确认删除</button>',
+          '<p>将一并删除此任务的所有阶段归档和问题，无法撤销。原生 CLI 历史与项目文件会保留。</p><button class="btn danger" data-action="delete">确认删除</button>',
         );
         break;
       case 'delete':

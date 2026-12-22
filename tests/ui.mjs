@@ -1,7 +1,7 @@
 import { chromium } from 'playwright-core';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { handoff } from '../ui/context.js';
+import { archiveMaterial, handoff } from '../ui/context.js';
 import { mkdirSync } from 'node:fs';
 
 const stream = Array.from({ length: 100 }, (_, i) => ({
@@ -11,6 +11,22 @@ const stream = Array.from({ length: 100 }, (_, i) => ({
 }));
 assert.ok(handoff({ agent: 'agy', sessions: {}, messages: stream }).length < 9000);
 assert.equal(handoff({ agent: 'agy', sessions: { agy: { seen: 100 } }, messages: stream }), '');
+const archived = {
+  title: '测试任务',
+  brief: '上一阶段',
+  agent: 'agy',
+  sessions: {},
+  messages: stream,
+};
+assert.ok(handoff(archived).length < 12000);
+assert.match(handoff(archived), /上一阶段/);
+assert.doesNotMatch(handoff({ ...archived, sessions: { agy: { seen: 96 } } }), /上一阶段/);
+const material = archiveMaterial({
+  ...archived,
+  messages: [...stream, { role: 'handoff', text: 'DO_NOT_COPY' }],
+});
+assert.ok(material.excerpt.length <= 24000 && material.summary.length < 4000);
+assert.doesNotMatch(material.excerpt, /DO_NOT_COPY/);
 assert.equal(
   handoff({
     agent: 'agy',
@@ -38,6 +54,7 @@ try {
       callbacks = new Map();
     let seq = 0;
     const pending = {};
+    const archives = new Map();
     window.__TAURI_INTERNALS__ = {
       transformCallback(fn) {
         const id = ++seq;
@@ -121,6 +138,26 @@ try {
                 { name: 'README.md', folder: false },
               ];
         if (cmd === 'history') return structuredClone(c);
+        if (cmd === 'archive_save') {
+          const items = archives.get(c.id) || [];
+          items.unshift({
+            ...arg,
+            phase: items.length + 1,
+            created: Date.now(),
+            messages: c.messages,
+            changes: { available: true, branch: 'main', entries: [], patch: '+fn main() {}' },
+          });
+          archives.set(c.id, items);
+          Object.assign(c, {
+            messages: [],
+            sessions: {},
+            brief: arg.summary,
+            archive_count: items.length,
+          });
+          return;
+        }
+        if (cmd === 'archive_list') return archives.get(c.id) || [];
+        if (cmd === 'archive_read') return archives.get(c.id).find((a) => a.phase === arg.phase);
         if (cmd === 'change') {
           if (arg.field === 'delete') chats.splice(chats.indexOf(c), 1);
           else if (arg.field === 'reset') delete c.sessions[c.agent];
@@ -364,6 +401,12 @@ try {
   await page.waitForSelector('#files .file-row');
   await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
   await shot('workspace');
+  await page.fill('#prompt', '/arch');
+  await click('#local-commands [data-action=archive]');
+  await page.waitForSelector('#phase-summary');
+  await shot('archive');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.assistant').count(), 1);
   await click('#model');
   await shot('model');
   await page.keyboard.press('Escape');
@@ -391,6 +434,26 @@ try {
   await page.waitForSelector('.intro h2:has-text("今天整理日志")');
   assert.equal(await page.inputValue('#prompt'), '');
   assert.equal(await page.locator('.assistant').count(), 0);
+  await page.fill('#prompt', '修复 SSH 断线后的重连逻辑，并补充回归测试');
+  await click('.send');
+  await page.waitForSelector('.assistant');
+  await page.fill('#prompt', '/archive');
+  await page.press('#prompt', 'Enter');
+  await page.fill('#phase-title', '定位 SSH 重连问题');
+  await page.fill(
+    '#phase-summary',
+    '已完成\n定位 SSH 连接管理模块，确认需检查断线重连时的资源释放。\n\n下一步\n修复重连逻辑，并补充回归测试。',
+  );
+  await click('#archive-form [type=submit]');
+  await page.waitForSelector('.phase-intro');
+  assert.equal(await page.inputValue('#prompt'), '');
+  assert.match(await page.inputValue('#context'), /定位 SSH/);
+  await click('.phase-intro [data-action=history]');
+  await page.waitForSelector('#archive-content h3');
+  await shot('history');
+  await click('[data-tab=original]');
+  assert.match(await page.innerText('#archive-content'), /修复 SSH/);
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
   console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');
 } finally {

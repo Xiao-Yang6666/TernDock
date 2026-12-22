@@ -650,6 +650,7 @@ pub struct Response {
     pub session: Option<String>,
     pub text: String,
     pub error: Option<String>,
+    pub usage: Option<Value>,
     finished: bool,
     partial: bool,
     last_codex_start: Option<usize>,
@@ -664,6 +665,12 @@ impl Response {
             .as_str()
             .or_else(|| v["event"].as_str())
             .unwrap_or("");
+        if matches!(kind, "turn.completed" | "result") && v["usage"].is_object() {
+            self.usage = Some(json!({
+                "input": v["usage"]["input_tokens"].as_u64(),
+                "output": v["usage"]["output_tokens"].as_u64(),
+            }));
+        }
         for k in ["thread_id", "session_id", "conversation_id"] {
             if let Some(id) = v[k].as_str().filter(|s| {
                 !s.is_empty()
@@ -801,12 +808,50 @@ pub async fn execute(
     model: Option<&str>,
     prompt: &str,
     bridge: &crate::mcp::Bridge,
+    update: impl FnMut(&str, &str),
+) -> Result<Response, String> {
+    let (mut args, input) = request(agent, session, model, prompt);
+    bridge.configure(agent, &mut args);
+    run_once(agent, std::path::Path::new(directory), args, input, update).await
+}
+
+pub async fn summarize(
+    agent: &str,
+    directory: &std::path::Path,
+    model: Option<&str>,
+    prompt: &str,
+) -> Result<String, String> {
+    let (mut args, input) = request(agent, None, model, prompt);
+    match agent {
+        "codex" => {
+            args[2] = "read-only".into();
+            args.insert(1, "--ephemeral".into());
+            args.splice(1..1, ["-c".into(), "mcp_servers={}".into()]);
+        }
+        "claude" => args.extend([
+            "--no-session-persistence".into(),
+            "--strict-mcp-config".into(),
+            "--tools".into(),
+            String::new(),
+        ]),
+        _ => return Err("请选择 Codex 或 Claude Code 生成摘要".into()),
+    }
+    let result = run_once(agent, directory, args, input, |_, _| {}).await?;
+    if let Some(error) = result.error {
+        return Err(error);
+    }
+    Ok(result.text.trim().to_owned())
+}
+
+async fn run_once(
+    agent: &str,
+    directory: &std::path::Path,
+    args: Vec<String>,
+    input: String,
     mut update: impl FnMut(&str, &str),
 ) -> Result<Response, String> {
     let path =
         executable(agent).ok_or_else(|| format!("没有找到 {agent}，请先安装并登录原生 CLI"))?;
-    let (mut args, input) = request(agent, session, model, prompt);
-    bridge.configure(agent, &mut args);
     let mut command = command_for(path.clone());
     command
         .current_dir(directory)
