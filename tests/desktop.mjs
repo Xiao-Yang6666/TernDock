@@ -422,7 +422,8 @@ await launch(async (page) => {
   await page.fill('#task-notes textarea', '只允许在测试库执行');
   await page.screenshot({ path: 'target/ui/notes.png' });
   await page.click('#task-notes .primary');
-  await page.waitForSelector('.composer .transfer');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  await page.waitForFunction(() => document.querySelector('#context')?.value.includes('只允许在测试库执行'));
   await page.click('#agent');
   await page.click('#agent-options [data-value=claude]');
   await page.waitForSelector('#agent:has-text("Claude")');

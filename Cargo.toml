@@ -1,6 +1,6 @@
 [package]
 name = "terndock"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 edition = "2024"
 description = "TernDock desktop coding workspace"
 license = "Apache-2.0"

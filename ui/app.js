@@ -2900,8 +2900,11 @@ document.addEventListener(
           `<form id="task-notes"><p>在这里固定任务边界、关键决定与验证要求。已送达的 MCP 回答会自动加入。新会话或约定更新后，发送前可以预览或移除交接内容。${c.notes?.length > 8000 ? ' 当前约定已超过 8000 字符，请整理后保存。' : ''}</p><textarea maxlength="8000" aria-label="任务约定" placeholder="例如，只操作测试库，保留现有接口">${esc(c.notes || '')}</textarea><div class="row"><span role="alert"></span><div class="grow"></div><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary">保存约定</button></div></form>`,
         );
         const form = $('#task-notes');
+        const save = form.querySelector('.primary');
         form.onsubmit = async (e) => {
           e.preventDefault();
+          if (save.disabled) return;
+          save.disabled = true;
           try {
             if (form.querySelector('textarea').value.length > 8000)
               throw Error('请精简至 8000 字符以内');
@@ -2911,10 +2914,13 @@ document.addEventListener(
               revision: c.notes_revision || 0,
             });
             contexts.delete(c.id);
-            modal.close();
-            await go(c.id);
+            // Keep the old composer inaccessible until its new handoff is displayed.
+            if (route === c.id) await go(c.id);
+            if (form.isConnected && modal.open) modal.close();
           } catch (e) {
             form.querySelector('[role=alert]').textContent = String(e);
+          } finally {
+            save.disabled = false;
           }
         };
         break;
