@@ -28,6 +28,8 @@ pub struct AppSettings {
     pub auto_update: bool,
     #[serde(default = "default_true")]
     pub task_mcp: bool,
+    #[serde(default = "default_true")]
+    pub auto_archive: bool,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
     #[serde(default = "default_update_repo")]
@@ -67,6 +69,7 @@ impl Default for AppSettings {
             providers: default_providers(),
             auto_update: true,
             task_mcp: true,
+            auto_archive: true,
             update_channel: default_update_channel(),
             update_repo: default_update_repo(),
             plugin_dir: String::new(),

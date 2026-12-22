@@ -11,6 +11,16 @@ pub fn init(db: &Connection) -> Result<()> {
         chat_id TEXT NOT NULL, phase INTEGER NOT NULL, created INTEGER NOT NULL,
         title TEXT NOT NULL, summary TEXT NOT NULL, snapshot TEXT NOT NULL,
         changes TEXT NOT NULL, PRIMARY KEY(chat_id, phase));
+        CREATE TABLE IF NOT EXISTS archive_queue(chat_id TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS enqueue_archive AFTER UPDATE OF status ON chats
+        WHEN OLD.status <> 'done' AND NEW.status='done' AND json_array_length(NEW.data,'$.messages') > 0
+        BEGIN INSERT OR IGNORE INTO archive_queue VALUES(NEW.id); END;
+        CREATE TRIGGER IF NOT EXISTS cancel_archive AFTER UPDATE ON chats
+        WHEN OLD.status='done' AND (NEW.status <> 'done' OR json_array_length(NEW.data,'$.messages')=0)
+        BEGIN DELETE FROM archive_queue WHERE chat_id=NEW.id; END;
+        CREATE TRIGGER IF NOT EXISTS forget_archive AFTER DELETE ON chats BEGIN
+            DELETE FROM archive_queue WHERE chat_id=OLD.id;
+        END;
         CREATE TRIGGER IF NOT EXISTS delete_archives AFTER DELETE ON chats BEGIN
             DELETE FROM archives WHERE chat_id=OLD.id;
         END;",
@@ -39,6 +49,7 @@ fn commit(
     title: &str,
     summary: &str,
     changes: &Value,
+    automatic: bool,
 ) -> Result<()> {
     let (title, summary) = (title.trim(), summary.trim());
     if title.is_empty()
@@ -50,6 +61,20 @@ fn commit(
     }
     let tx = Transaction::new_unchecked(&dock.db, TransactionBehavior::Immediate).map_err(err)?;
     let mut c = candidate(dock, id, updated)?;
+    // Recheck after collecting the Git snapshot, under the same write lock as the archive.
+    if automatic
+        && (c.status != "done"
+            || crate::mcp::has_open(&tx, id)?
+            || !tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM archive_queue WHERE chat_id=?)",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(err)?)
+    {
+        return Err("任务状态已变化，自动归档已取消".into());
+    }
     let phase = c.archive_count + 1;
     // Copy the original serialized record before clearing any native session or message.
     tx.execute(
@@ -78,10 +103,20 @@ pub async fn archive_save(
     title: String,
     summary: String,
     include_git: bool,
+    automatic: Option<bool>,
 ) -> Result<()> {
+    let auto = automatic.unwrap_or(false);
     let c = {
         let dock = state.lock().map_err(err)?;
-        candidate(&dock, &id, updated)?
+        let chat = candidate(&dock, &id, updated)?;
+        if auto
+            && (!dock.settings.auto_archive
+                || chat.status != "done"
+                || crate::mcp::has_open(&dock.db, &id)?)
+        {
+            return Err("任务状态已变化，自动归档已取消".into());
+        }
+        chat
     };
     let changes = if include_git {
         match timeout(
@@ -91,17 +126,22 @@ pub async fn archive_save(
         .await
         {
             Ok(Ok(snapshot)) => snapshot,
+            Ok(Err(e)) if auto => json!({"snapshot_error":e}),
+            Err(_) if auto => json!({"snapshot_error":"Git 快照超时"}),
             Ok(Err(e)) => return Err(format!("Git 快照失败，可取消勾选后重试。{e}")),
             Err(_) => return Err("Git 快照超时，可取消勾选后重试".into()),
         }
     } else {
         json!({"skipped":true})
     };
-    if let Some(e) = changes["patch_error"].as_str() {
+    if !auto && let Some(e) = changes["patch_error"].as_str() {
         return Err(format!("Git 差异读取失败，可取消勾选后重试。{e}"));
     }
     let mut dock = state.lock().map_err(err)?;
-    commit(&mut dock, &id, updated, &title, &summary, &changes)
+    if auto && !dock.settings.auto_archive {
+        return Err("已关闭自动归档".into());
+    }
+    commit(&mut dock, &id, updated, &title, &summary, &changes, auto)
 }
 
 #[tauri::command]
@@ -203,6 +243,35 @@ mod tests {
     use crate::Session;
 
     #[test]
+    fn automatic_archive_requires_a_fresh_completion() {
+        let mut dock = Dock::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut chat = Chat::new("dir".into(), "codex".into());
+        chat.push("user", "需求".into());
+        chat.save(&dock.db).unwrap();
+        let id = chat.id.clone();
+        let save = |dock: &mut Dock, version| {
+            commit(dock, &id, version, "完成", "摘要", &Value::Null, true)
+        };
+        chat.status = "done".into();
+        chat.save(&dock.db).unwrap();
+        chat.status = "waiting".into();
+        chat.save(&dock.db).unwrap();
+        assert!(save(&mut dock, chat.updated).is_err());
+        chat.status = "done".into();
+        chat.save(&dock.db).unwrap();
+        let mut dock = Dock::init(dock.db).unwrap();
+        save(&mut dock, chat.updated).unwrap();
+        assert_eq!(dock.load(&id).unwrap().archive_count, 1);
+        assert_eq!(
+            dock.db
+                .query_row("SELECT count(*) FROM archive_queue", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn archive_is_atomic_scoped_and_survives_restart() {
         let mut dock = Dock::init(Connection::open_in_memory().unwrap()).unwrap();
         let mut chat = Chat::new("dir".into(), "codex".into());
@@ -221,7 +290,8 @@ mod tests {
         chat.save(&dock.db).unwrap();
         let id = &chat.id;
         let changes = json!({"patch":"diff A"});
-        let save = |dock: &mut Dock, version| commit(dock, id, version, "进度", "摘要", &changes);
+        let save =
+            |dock: &mut Dock, version| commit(dock, id, version, "进度", "摘要", &changes, false);
         assert!(save(&mut dock, 0).is_err());
         dock.db.execute_batch("CREATE TRIGGER fail_save BEFORE UPDATE ON chats BEGIN SELECT RAISE(ABORT, 'fail'); END;").unwrap();
         assert!(save(&mut dock, chat.updated).is_err());
@@ -246,6 +316,7 @@ mod tests {
             "下一步",
             "新摘要",
             &Value::Null,
+            false,
         )
         .unwrap();
         assert_eq!(dock.load(id).unwrap().brief, "新摘要");

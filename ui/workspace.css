@@ -391,11 +391,11 @@ body {
   color: var(--muted);
   min-height: 28px;
 }
-#view {
+:is(#view,#peer) {
   background: var(--bg);
   container-type: inline-size;
 }
-#view:has(.launch) {
+:is(#view,#peer):has(.launch) {
   display: grid;
   place-items: center;
   background: radial-gradient(ellipse at 50% 35%, #65dfbe06, transparent 56%), var(--bg);
@@ -473,8 +473,8 @@ body {
 .recent-link svg {
   color: var(--muted);
 }
-#bottom,
-#messages {
+:is(#bottom,#peer-bottom),
+:is(#messages,#peer-messages) {
   width: min(800px, 92%);
 }
 .contextbar {
@@ -573,12 +573,12 @@ body {
   .contextbar .btn {
     padding: 0 6px;
   }
-  #bottom {
+  :is(#bottom,#peer-bottom) {
     padding-bottom: 12px;
   }
 }
 
-#view,
+:is(#view,#peer),
 #preview {
   grid-area: 2 / 1;
   min-width: 0;
@@ -858,45 +858,4 @@ body {
 }
 #right .viewing {
   color: var(--accent);
-}
-
-/* A preview is an inspector over the editor. Keep the conversation console
-   visible on the left so the user can compare code and continue typing. */
-#editor {
-  position: relative;
-}
-#preview:not([hidden]) {
-  position: absolute;
-  z-index: 3;
-  inset: 0 0 0 auto;
-  width: min(56%, 760px);
-  min-width: 430px;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  background: var(--bg);
-  border-left: 1px solid #ffffff20;
-  box-shadow: -18px 0 36px #0006;
-  animation: preview-in 0.16s ease-out;
-}
-@keyframes preview-in {
-  from {
-    transform: translateX(18px);
-    opacity: 0.75;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-@container (max-width: 820px) {
-  #preview:not([hidden]) {
-    width: 64%;
-    min-width: 380px;
-  }
-}
-@container (max-width: 560px) {
-  #preview:not([hidden]) {
-    width: 78%;
-    min-width: 300px;
-  }
 }

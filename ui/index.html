@@ -19,8 +19,15 @@
       <div class="grip" id="left-grip"></div>
       <section id="editor">
         <div id="bar"></div>
-        <main id="view"></main>
-        <section id="preview" aria-label="文件预览" hidden></section>
+        <div id="editors">
+          <div id="panes">
+            <main id="view" data-pane></main>
+            <div id="split-grip" class="grip" role="separator" aria-label="调整对话宽度" aria-orientation="vertical" tabindex="0"></div>
+            <section id="peer" data-pane hidden></section>
+          </div>
+          <div id="preview-grip" class="grip" role="separator" aria-label="调整预览宽度" aria-orientation="vertical" tabindex="0"></div>
+          <section id="preview" aria-label="文件预览" hidden></section>
+        </div>
       </section>
       <div class="grip" id="right-grip"></div>
       <aside id="right" aria-label="Git 管理与项目文件"></aside>

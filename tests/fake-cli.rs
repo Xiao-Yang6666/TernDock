@@ -72,7 +72,7 @@ fn main() {
             "{}",
             r#"{"type":"thread.started","thread_id":"codex-test"}"#
         );
-        let reply = if input.contains("NEXT_STAGE") {
+        let reply = if input.trim().ends_with("NEXT_STAGE") {
             assert!(!args.contains(&"resume".to_owned()));
             assert!(input.contains("交接摘要确认") && !input.contains("AGY_OK"));
             "FRESH_SESSION_OK"

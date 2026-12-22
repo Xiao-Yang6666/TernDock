@@ -203,8 +203,36 @@ impl Dock {
 }
 type Store = Mutex<Dock>;
 
-// Only list one level inside the project chosen for this conversation.
+// Flatten single-child directory chains within the selected project.
 // Do not follow symlinks or enumerate the contents of other projects.
+fn compact_folder(mut dir: PathBuf, mut label: String) -> String {
+    // Stop at a branch, a file, a link, or an unreadable directory.
+    for _ in 0..32 {
+        let Ok(mut children) = std::fs::read_dir(&dir) else {
+            break;
+        };
+        let Some(Ok(only)) = children.next() else {
+            break;
+        };
+        if children.next().is_some()
+            || !only
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink())
+        {
+            break;
+        }
+        let Ok(name) = only.file_name().into_string() else {
+            break;
+        };
+        if name.eq_ignore_ascii_case(".git") || only.path().is_symlink() {
+            break;
+        }
+        label.push('/');
+        label.push_str(&name);
+        dir = only.path();
+    }
+    label
+}
 fn children(root: &std::path::Path, relative: &str) -> Result<Vec<Value>> {
     let real = workspace::resolve(root, relative)?;
     let mut rows = Vec::new();
@@ -215,8 +243,10 @@ fn children(root: &std::path::Path, relative: &str) -> Result<Vec<Value>> {
         if name == ".git" || kind.is_symlink() {
             continue;
         }
-        if kind.is_dir() || kind.is_file() {
-            rows.push((!kind.is_dir(), name));
+        if kind.is_dir() {
+            rows.push((false, compact_folder(entry.path(), name)));
+        } else if kind.is_file() {
+            rows.push((true, name));
         }
     }
     rows.sort_by_cached_key(|(file, name)| (*file, name.to_lowercase()));
@@ -281,13 +311,19 @@ fn workspace_revision(state: State<Store>) -> Result<(u64, u64)> {
 #[tauri::command]
 fn overview(state: State<Store>) -> Result<Value> {
     let dock = state.lock().map_err(err)?;
+    if !dock.settings.auto_archive {
+        dock.db
+            .execute("DELETE FROM archive_queue", [])
+            .map_err(err)?;
+    }
     let mut stmt = dock
         .db
-        .prepare("SELECT id,title,dir,agent,status,updated,(SELECT count(*) FROM questions WHERE chat_id=chats.id AND status='open') FROM chats ORDER BY updated DESC")
+        .prepare("SELECT id,title,dir,agent,status,updated,(SELECT count(*) FROM questions WHERE chat_id=chats.id AND status='open'), EXISTS(SELECT 1 FROM archive_queue WHERE chat_id=chats.id), (SELECT max(phase) FROM archives WHERE chat_id=chats.id) FROM chats ORDER BY updated DESC")
         .map_err(err)?;
     let rows=stmt.query_map([],|r|Ok(json!({
         "id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"dir":r.get::<_,String>(2)?,
-        "agent":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"updated":r.get::<_,u64>(5)?,"pending":r.get::<_,u64>(6)?
+        "agent":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"updated":r.get::<_,u64>(5)?,"pending":r.get::<_,u64>(6)?,
+        "auto_pending":r.get::<_,bool>(7)?,"archive_count":r.get::<_,Option<u32>>(8)?.unwrap_or(0)
     }))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
     let agent_status: Vec<_> = provider::PROVIDERS
         .into_iter()

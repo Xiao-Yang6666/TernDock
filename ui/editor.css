@@ -1,0 +1,345 @@
+/* VS Code-style resizable editor groups. The inspector never overlaps a composer. */
+#editor {
+  grid-template-columns: minmax(0, 1fr);
+}
+#editors,
+#panes {
+  display: flex;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+#editors {
+  grid-area: 2 / 1;
+  container: editors / inline-size;
+}
+#panes {
+  flex: 1;
+  container: panes / inline-size;
+}
+[data-pane] {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+[data-pane][hidden],
+#preview[hidden],
+#editors:not(:has(#preview:not([hidden]))) #preview-grip,
+#panes:not(.split) #split-grip {
+  display: none;
+}
+#editors:has(#preview:not([hidden])) #panes {
+  flex: 0 0 clamp(314px, var(--ratio), calc(100% - 306px));
+}
+#preview:not([hidden]) {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+#panes.split [data-pane].first-pane {
+  flex: 0 0 clamp(336px, var(--ratio), calc(100% - 336px));
+}
+#split-grip,
+#preview-grip {
+  flex: 0 0 1px;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 5;
+}
+#split-grip {
+  order: 1;
+}
+#editors .grip:after {
+  inset: 0 -3px;
+}
+#panes.split #view .contextbar {
+  box-shadow: inset 0 2px var(--accent);
+  background: #65dfbe06;
+}
+#panes.split #peer .contextbar {
+  background: var(--chrome);
+}
+#panes[data-drop]::after {
+  content: '松开后在此侧打开';
+  pointer-events: none;
+  position: absolute;
+  inset: 0 calc(100% - var(--drop-x)) 0 0;
+  display: grid;
+  place-content: center;
+  z-index: 7;
+  background: #173e3af0;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+#panes[data-drop='right']::after {
+  inset: 0 0 0 var(--drop-x);
+}
+#bar .tab.insert-before {
+  box-shadow: inset 3px 0 var(--accent);
+}
+#bar .tab.insert-after {
+  box-shadow: inset -3px 0 var(--accent);
+}
+#bar [data-tab-id] {
+  cursor: grab;
+}
+#bar > .grow {
+  min-width: 0;
+}
+#panes.split [data-pane] .contextbar {
+  min-height: 43px;
+}
+#panes .conversation {
+  grid-template-columns: minmax(0, 1fr);
+}
+#panes .body table {
+  display: block;
+  overflow: auto;
+  max-width: 100%;
+}
+#panes .body pre {
+  max-width: 100%;
+  overflow: auto;
+}
+#panes .contextbar {
+  overflow: hidden;
+}
+#panes .contextbar .badge {
+  white-space: nowrap;
+}
+#panes .contextbar .ico,
+#panes .contextbar .btn {
+  flex: none;
+}
+@container panes (max-width: 674px) {
+  #panes.split #peer,
+  #panes.split #split-grip {
+    display: none;
+  }
+  #panes.split #view {
+    flex: 1 !important;
+  }
+}
+@container (max-width:460px) {
+  .contextbar .model-chip {
+    display: none;
+  }
+  .contextbar .btn {
+    max-width: 90px;
+  }
+  .composer .select {
+    max-width: 37%;
+  }
+  .composer .model {
+    min-width: 54px;
+  }
+  .contextbar .name {
+    flex: 1;
+  }
+}
+#preview .preview-bar {
+  min-width: 0;
+  padding: 7px 9px;
+}
+#preview .preview-bar strong {
+  min-width: 0;
+}
+#preview .preview-bar .ico {
+  flex: none;
+}
+#preview .preview-bar small {
+  font-size: 11px;
+}
+.recent-project {
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+}
+.recent-project strong {
+  color: var(--text);
+  max-width: 152px;
+}
+.recent-project :is(strong, small) {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.recent-project small {
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+#files .folder-row {
+  padding-right: 4px;
+}
+#files .folder-row .file-label {
+  max-width: 100%;
+  min-width: 0;
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+#files .file-item .file-row {
+  min-width: 0;
+}
+#files .file-item {
+  position: relative;
+}
+#files .file-item .ico {
+  position: absolute;
+  right: 5px;
+}
+#files .file-item:is(:hover, :focus-within) .file-row {
+  padding-right: 28px;
+}
+.diff-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font:
+    12px 'Segoe UI',
+    sans-serif;
+  padding: 7px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--stroke);
+}
+.diff-tools span:first-child {
+  color: var(--accent);
+}
+.diff-tools span:nth-child(2) {
+  color: #f5a9a1;
+  margin-right: auto;
+}
+.diff-tools button {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.diff-tools button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--soft);
+}
+.diff-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  font:
+    12px/21px Consolas,
+    monospace;
+}
+.diff-label {
+  position: sticky;
+  top: 0;
+  background: #1b222c;
+  border-bottom: 1px solid var(--stroke);
+  color: var(--muted);
+  padding: 4px 10px;
+  z-index: 1;
+}
+.diff-header {
+  grid-column: 1/-1;
+  background: #588de218;
+  color: #97bef6;
+  overflow-wrap: anywhere;
+  padding: 3px 12px;
+}
+.diff-cell {
+  display: flex;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  padding-right: 5px;
+}
+.diff-cell code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font: inherit;
+}
+.diff-cell:before {
+  content: attr(data-line);
+  text-align: right;
+  color: #71849b;
+  padding-right: 9px;
+  flex: none;
+  width: 4.2ch;
+  user-select: none;
+}
+.diff-cell:has(+ .diff-cell),
+.diff-label:first-child {
+  border-right: 1px solid var(--stroke);
+}
+.diff-cell.gap {
+  background: repeating-linear-gradient(-45deg, #ffffff05 0 2px, transparent 2px 6px);
+}
+.diff-inline {
+  font:
+    12px/21px Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.diff-inline span {
+  display: inline-block;
+  min-width: 100%;
+  padding: 0 10px;
+}
+:is(.diff-columns, .diff-inline) .added {
+  background: #43ce8e1c;
+  color: #9af0c7;
+}
+:is(.diff-columns, .diff-inline) .removed {
+  background: #ed77771f;
+  color: #ffa7a7;
+}
+#modal:has(#archive-browser [data-tab='changes'][aria-pressed='true']) {
+  width: min(1250px, 94vw);
+}
+.workspace-menu {
+  position: fixed;
+  z-index: 40;
+  margin: 0;
+  padding: 5px;
+  width: 225px;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  background: #1a2029;
+  border: 1px solid #ffffff21;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px #0008;
+}
+.workspace-menu button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  height: 30px;
+  font-size: 12.5px;
+  padding: 0 9px;
+  gap: 10px;
+  color: var(--text);
+}
+.workspace-menu button.danger {
+  color: #ff9e95;
+}
+.workspace-menu button svg {
+  color: var(--muted);
+}
+.workspace-menu button:is(:hover, :focus-visible) {
+  background: #65dfbe18;
+  color: var(--accent);
+  outline: none;
+}
+.workspace-menu hr {
+  border: none;
+  border-top: 1px solid var(--stroke);
+  margin: 4px 6px;
+}
+.workspace-menu kbd {
+  margin-left: auto;
+  font-size: 11px;
+}

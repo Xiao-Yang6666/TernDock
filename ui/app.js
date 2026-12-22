@@ -2,6 +2,8 @@ import './style.css';
 import './workspace.css';
 import './controls.css';
 import './archive.css';
+import './editor.css';
+import { renderDiff } from './diff.js';
 import { esc, names } from './format.js';
 import { openArchive, openHistory } from './archive.js';
 import { invoke, Channel } from '@tauri-apps/api/core';
@@ -10,6 +12,10 @@ import {
   House,
   Archive,
   Columns3,
+  Columns2,
+  PanelRightClose,
+  Copy,
+  FilePlus2,
   Plus,
   Search,
   FolderOpen,
@@ -49,7 +55,7 @@ import {
   Download,
 } from 'lucide';
 import MarkdownIt from 'markdown-it';
-import { handoff } from './context.js';
+import { archiveMaterial, handoff } from './context.js';
 import { bindPicker } from './picker.js';
 import { version } from '../package.json';
 const md = new MarkdownIt({ html: false, breaks: true, linkify: false });
@@ -105,8 +111,11 @@ const answerDrafts = new Map(),
 const drafts = new Map(),
   contexts = new Map(),
   jobs = new Map();
-const view = $('#view'),
-  modal = $('#modal');
+let view = $('#view'),
+  peer = $('#peer');
+const modal = $('#modal'),
+  editors = $('#editors'),
+  panes = $('#panes');
 const button = (action, glyph, title, cls = 'ico') =>
   `<button class="${cls}" data-action="${action}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph)}</button>`;
 let timer;
@@ -159,7 +168,7 @@ async function loadPlugins() {
     .flatMap((p) => p.prompts || [])
     .slice(0, 16);
 }
-function addPromptMenu() {
+function addPromptMenu(root = view) {
   if (!promptPlugins.length) return;
   const trigger = document.createElement('button');
   trigger.className = 'ico';
@@ -167,7 +176,7 @@ function addPromptMenu() {
   trigger.setAttribute('aria-label', '插件快捷指令');
   trigger.title = '插件快捷指令';
   trigger.innerHTML = icon(Puzzle, 15);
-  $('.agent-pref').after(trigger);
+  root.querySelector('.agent-pref').after(trigger);
   bindPicker(
     trigger,
     promptPlugins.map((value) => ({ value, label: value, mark: icon(Puzzle, 14), check: '' })),
@@ -186,13 +195,15 @@ const agentNote = (id) =>
 const defaultModel = (id) => homeModels[id] ?? agentState(id)?.default_model ?? '';
 function layout() {
   const width = window.innerWidth;
-  const hideRight = rightHidden || (!leftHidden && width < 950 && lastSide === 'left');
-  const hideLeft = leftHidden || (!rightHidden && width < 950 && lastSide === 'right');
+  const both = !peer.hidden || !pane.hidden;
+  const compact = width < (both ? 1180 : 950);
+  const hideRight = rightHidden || (compact && !leftHidden && lastSide === 'left');
+  const hideLeft = leftHidden || (compact && !rightHidden && lastSide === 'right');
   work.classList.toggle('left-off', hideLeft);
   work.classList.toggle('right-off', hideRight);
-  const available = width - 432;
-  const left = Math.min(leftWidth, available - (hideRight ? 0 : 208));
-  const right = Math.min(rightWidth, available - (hideLeft ? 0 : left));
+  const available = width - (both ? (!pane.hidden ? Math.min(696, width - 192) : 688) : 432);
+  const left = hideLeft ? 0 : Math.max(0, Math.min(leftWidth, available - (hideRight ? 0 : 208)));
+  const right = Math.max(0, Math.min(rightWidth, available - left));
   work.style.setProperty('--left', left + 'px');
   work.style.setProperty('--right', right + 'px');
   $('#top [data-action=left]')?.classList.toggle('active', !hideLeft);
@@ -243,7 +254,7 @@ function tree() {
       .map(([dir, items]) => {
         const show = query || !folded.has(dir);
         return `<div class="tree-entry"><button data-action="folder" data-root="${esc(dir)}" aria-expanded="${!!show}" title="${esc(dir)}">${icon(show ? ChevronDown : ChevronRight, 14)}${icon(show ? FolderOpen : Folder, 16)}<span class="tree-title">${esc(base(dir))}</span></button><button class="ico" data-action="project-board" title="查看项目任务" data-root="${esc(dir)}">${icon(Columns3, 14)}</button><button class="ico" data-action="in-project" data-root="${esc(dir)}" title="在此项目新建对话">${icon(Plus, 15)}</button></div>
- ${show ? '<div class="leaves">' + items.map((c) => `<button class="leaf ${c.id === route ? 'active' : ''}" data-action="chat" data-id="${c.id}" title="${esc(c.title)} · ${names[c.agent]} · ${stages[c.status]}">${logo(c.agent, 15)}<span>${esc(c.title)}</span><i class="${c.status}"></i></button>`).join('') + '</div>' : ''}`;
+ ${show ? '<div class="leaves">' + items.map((c) => `<button draggable="true" class="leaf ${c.id === route ? 'active' : ''}" data-action="chat" data-id="${c.id}" title="${esc(c.title)} · ${names[c.agent]} · ${stages[c.status]}">${logo(c.agent, 15)}<span>${esc(c.title)}</span><i class="${c.status}"></i></button>`).join('') + '</div>' : ''}`;
       })
       .join('') ||
       `<div class="tree-hint">${query ? '没有找到匹配的对话' : '打开项目后，对话会按文件夹分组。'}<button class="link" data-action="open">${icon(FolderOpen, 14)}打开文件夹</button></div>`);
@@ -285,9 +296,11 @@ function chrome() {
       .filter(Boolean)
       .map(
         (c) =>
-          `<div class="tab ${route === c.id ? 'on' : ''}"><button data-action="chat" data-id="${c.id}">${logo(c.agent, 15)}<span>${esc(c.title)}</span>${c.status === 'running' ? '<i class="pulse"></i>' : ''}</button><button data-action="close" data-id="${c.id}" title="关闭标签页">${icon(X, 13)}</button></div>`,
+          `<div draggable="true" data-tab-id="${c.id}" class="tab ${route === c.id ? 'on' : ''}"><button data-action="chat" data-id="${c.id}">${logo(c.agent, 15)}<span>${esc(c.title)}</span>${c.status === 'running' ? '<i class="pulse"></i>' : ''}</button><button data-action="close" data-id="${c.id}" title="关闭标签页">${icon(X, 13)}</button></div>`,
       )
-      .join('')}</div>${button('new', Plus, '新对话 · Ctrl N')}`;
+      .join(
+        '',
+      )}</div>${button('new', Plus, '新对话 · Ctrl N')}<div class="grow"></div>${chat ? button('split', peer.hidden ? Columns2 : PanelRightClose, peer.hidden ? '左右拆分对话 · Ctrl + \\' : '合并对话窗格') : ''}`;
   $('#tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('#status').innerHTML =
     `<b>TernDock ${version}</b><span>${projects().length} 个项目 · ${chats.length} 个对话 · ${active} 个执行中</span><div class="grow"></div><button data-action="agents"><i class="${agents.length ? 'ok' : ''}"></i>${agents.length} / 3 个工具已定位</button>${button('settings', Settings, '设置')}${button('refresh', RefreshCw, '重新检测工具')}`;
@@ -560,14 +573,15 @@ function highlightPreview() {
   }
 }
 const pane = $('#preview');
-function closePreview() {
+function closePreview(focus = true) {
   if (!preview) return;
   preview = null;
   highlightPreview();
   pane.hidden = true;
+  layout();
   pane.replaceChildren();
   view.inert = false;
-  $('#prompt')?.focus({ preventScroll: true });
+  if (focus) $('#prompt')?.focus({ preventScroll: true });
 }
 function reference(path) {
   closePreview();
@@ -580,7 +594,8 @@ async function previewFile(c, path, mode = 'file') {
   const request = (preview = { path, mode });
   highlightPreview();
   pane.hidden = false;
-  // The preview floats above the editor. Keep the conversation console usable.
+  lastSide = 'right';
+  layout();
   view.inert = false;
   const label = { file: '只读预览', diff: '未暂存差异', cached: '已暂存差异' }[mode];
   pane.innerHTML = `<div class="preview-bar row">${icon(mode === 'file' ? FileCode2 : GitBranch, 15)}<strong class="file-label" title="${esc(path)}">${esc(path)}</strong><div class="grow"></div><small>${label}</small>${button('reference', AtSign, '引用路径到对话')}${button('preview-refresh', RefreshCw, '重新读取')}${button('preview-close', X, '返回对话 · Esc')}</div><div id="reader" tabindex="0"><div class="tree-hint">读取中…</div></div>`;
@@ -619,6 +634,15 @@ async function previewFile(c, path, mode = 'file') {
       ? '<div class="tree-hint">文件较大，仅显示前 768 KiB 或 10,000 行。</div>'
       : '';
     const language = previewLanguage(path);
+    if (mode !== 'file') {
+      reader.innerHTML = notice + '<div class="patch-view"></div>';
+      renderDiff(
+        reader.querySelector('.patch-view'),
+        lines.slice(0, 10000).join('\n'),
+        mode === 'cached' ? ['HEAD', '暂存区'] : ['暂存区', '工作区'],
+      );
+      return;
+    }
     function source() {
       reader.innerHTML =
         notice +
@@ -626,18 +650,7 @@ async function previewFile(c, path, mode = 'file') {
         lines
           .slice(0, 10000)
           .map((line, index) => {
-            const type =
-              mode === 'file'
-                ? ''
-                : line.startsWith('@@')
-                  ? 'hunk'
-                  : line.startsWith('+')
-                    ? 'added'
-                    : line.startsWith('-')
-                      ? 'removed'
-                      : '';
-            const body = mode === 'file' ? highlightLine(line, language) : esc(line);
-            return `<span data-line="${index + 1}" class="${type}">${body}</span>`;
+            return `<span data-line="${index + 1}">${highlightLine(line, language)}</span>`;
           })
           .join('\n') +
         '</pre>';
@@ -676,6 +689,7 @@ async function loadFolder(container, parent, depth, version, c) {
       b.className = 'file-row ' + (folder ? 'folder-row' : '');
       b.style.setProperty('--depth', depth);
       b.title = folder ? path : '预览文件 · ' + path;
+      b.dataset.path = path;
       container.append(b);
       const label = '<span class="file-label">' + esc(name) + '</span>';
       if (!folder) {
@@ -998,6 +1012,42 @@ function closeBoard() {
 }
 let syncing = false,
   resync = false;
+
+// A SQLite trigger queues only new transitions to done, including external MCP writes.
+// Share a pending promise so a poll and a click never archive the same phase twice.
+const archiving = new Map();
+async function archiveCompleted(id) {
+  const c = await invoke('history', { id });
+  if (c.status !== 'done' || !c.messages.length) return;
+  const { summary } = archiveMaterial(c);
+  await invoke('archive_save', {
+    id,
+    updated: c.updated,
+    title: Array.from(c.title.trim()).slice(0, 80).join(''),
+    summary,
+    includeGit: true,
+    automatic: true,
+  });
+  contexts.delete(id);
+  positions.delete(id);
+  notify('任务已完成并归档 · ' + c.title);
+}
+async function overview() {
+  const data = await invoke('overview');
+  const pending = data.chats.filter((c) => c.auto_pending && !c.pending && c.status === 'done');
+  if (!pending.length) return data;
+  for (const { id } of pending) {
+    if (!archiving.has(id))
+      archiving.set(
+        id,
+        archiveCompleted(id)
+          .catch((e) => notify('未能自动归档 · ' + e))
+          .finally(() => archiving.delete(id)),
+      );
+    await archiving.get(id);
+  }
+  return invoke('overview');
+}
 async function syncTasks() {
   if (syncing) {
     resync = true;
@@ -1006,15 +1056,31 @@ async function syncTasks() {
   syncing = true;
   const gen = generation;
   try {
-    const data = await invoke('overview');
+    const data = await overview();
     if (gen !== generation) return;
     const latest = data.chats.find((t) => t.id === route);
-    if (chat && latest && !jobs.has(route)) chat.updated = latest.updated;
+    if (chat && latest && !jobs.has(route)) {
+      chat.updated = latest.updated;
+      if (
+        (latest.archive_count || 0) > (chat.archive_count || 0) ||
+        (chat.status === 'running' && latest.status !== 'running')
+      ) {
+        await go(route);
+        return;
+      }
+    }
+    if (peer.task && !jobs.has(peer.task.id)) {
+      const other = data.chats.find((t) => t.id === peer.task.id);
+      if (other && (peer.task.updated !== other.updated || peer.task.status !== other.status))
+        await refreshPeer(other.id);
+    }
+    if (gen !== generation) return;
     if (chat && latest && latest.status !== chat.status && !jobs.has(route)) {
       chat.status = latest.status;
-      const badgeEl = $('.contextbar .badge');
+      if (chat.archive_count && !chat.messages.length) conversation();
+      const badgeEl = view.querySelector('.contextbar .badge');
       if (badgeEl) badgeEl.outerHTML = badge(latest.status);
-      const done = $('[data-action=done]');
+      const done = view.querySelector('[data-action=done]');
       if (done)
         done.innerHTML =
           latest.status === 'done'
@@ -1119,7 +1185,10 @@ function newChat(p = lastAgent, initial = '') {
  <button class="choose">${icon(FolderOpen, 18)}打开项目文件夹${icon(ChevronRight)}</button>
  ${projects().length ? '<small>最近项目</small>' : ''}${projects()
    .slice(0, 5)
-   .map((d) => `<button class="path" data-dir="${esc(d)}">${icon(Folder)}${esc(d)}</button>`)
+   .map(
+     (d) =>
+       `<button class="path recent-project" title="${esc(d)}" data-dir="${esc(d)}">${icon(Folder)}<strong>${esc(base(d))}</strong><small>${esc(d)}</small></button>`,
+   )
    .join('')}
  <p class="note">发送后，所选 CLI 可在此目录运行并加载项目配置。</p>`;
   if (!modal.open) modal.showModal();
@@ -1159,6 +1228,9 @@ function message(m) {
   return `<article class="${m.role}"><b>${m.role === 'user' ? '我' : logo(m.agent) + names[m.agent]}</b><div class="body">${m.role === 'user' ? esc(m.text) : md.render(m.text)}</div></article>`;
 }
 function conversationIntro(c, taskTitle) {
+  if (c.archive_count && c.status === 'done')
+    return `<div class="intro phase-intro"><span class="task-mark">${icon(CheckCheck, 21)}</span><h2>任务已完成</h2>
+      <button class="link" data-action="history">${icon(History, 14)}查看已归档的 ${c.archive_count} 个阶段</button></div>`;
   if (c.archive_count)
     return `<div class="intro phase-intro">
     <span class="task-mark">${icon(Archive, 21)}</span><h2>第 ${c.archive_count + 1} 阶段</h2>
@@ -1171,16 +1243,18 @@ function conversationIntro(c, taskTitle) {
     ${taskTitle ? '' : `<div class="row suggestions">${suggestions.map((s) => `<button class="btn" data-action="suggest">${s}</button>`).join('')}</div>`}
   </div>`;
 }
-function conversation() {
-  const c = chat,
-    running = jobs.has(c.id) || c.status === 'running';
+function conversation(c = chat, host = view) {
+  host.task = c;
+  host.classList.add('chat');
+  const $ = (s) => host.querySelector(s.startsWith('#') ? '[data-part="' + s.slice(1) + '"]' : s);
+  const running = jobs.has(c.id) || c.status === 'running';
   const selectedModel = c.models?.[c.agent] || '默认模型';
   const transfer = contexts.get(c.id) ?? handoff(c);
   const failed = c.messages.at(-1)?.role === 'error';
   const taskTitle = !c.messages.length && c.title !== '新对话' ? c.title : '';
   // A title is a placeholder draft until the user actually edits the prompt.
   const prompt = drafts.get(c.id) ?? (c.archive_count ? '' : taskTitle);
-  view.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><span class="model-chip" title="当前模型">${logo(c.agent, 14)}<span>${esc(selectedModel)}</span></span><div class="grow"></div>${badge(c.status)}
+  host.innerHTML = `<div class="conversation"><div class="contextbar row"><button data-action="rename" class="name" ${running ? 'disabled' : ''}><span>${esc(c.title)}</span>${icon(Pencil, 13)}</button><span class="folder" title="${esc(c.dir)}">${icon(Folder, 14)}${esc(base(c.dir))}</span><span class="model-chip" title="当前模型">${logo(c.agent, 14)}<span>${esc(selectedModel)}</span></span><div class="grow"></div>${badge(c.status)}
  ${!running ? `<button class="btn" data-action="done">${icon(c.status === 'done' ? RotateCcw : Check, 14)}${c.status === 'done' ? '重新打开' : '标记完成'}</button>${c.messages.length ? button('archive', Archive, '归档并继续 · /archive') : ''}${button('options', Ellipsis, '对话选项')}` : ''}</div>
  <div id="scroll"><section id="messages">${c.archive_count && c.messages.length ? `<button class="phase-divider" data-action="history">${icon(History, 14)}已归档 ${c.archive_count} 个阶段 · 查看历史</button>` : ''}${c.messages.length ? c.messages.map((m, i) => '<div id="msg-' + i + '">' + message(m) + '</div>').join('') : conversationIntro(c, taskTitle)}
  ${running ? '<article id="live"><b></b><div class="body"></div></article>' : failed ? '<button class="link" data-action="retry">重新编辑上一条消息</button>' : ''}</section></div>
@@ -1191,7 +1265,9 @@ function conversation() {
  <div class="row">${agentButton('agent', c.agent, running)}${modelButton('model', c.models?.[c.agent], running)}
  <button class="ico agent-pref" title="配置当前 Agent" aria-label="配置当前 Agent" data-action="settings">${icon(Settings, 15)}</button><small>${running ? '执行中' : !agents.includes(c.agent) ? agentNote(c.agent) : c.sessions[c.agent] ? '继续原会话' : '新会话'}</small><div class="grow"></div>
  ${running ? button('stop', Square, '停止执行', 'send stop') : button('send', ArrowUp, '发送', 'send')}</div></div></section></div>`;
-  addPromptMenu();
+  addPromptMenu(host);
+  for (const el of host.querySelectorAll('[id]')) el.dataset.part = el.id;
+  namePane(host, host === view);
   const input = $('#prompt');
   const suggestions = $('.intro .suggestions');
   const commands = $('#local-commands');
@@ -1260,7 +1336,7 @@ function conversation() {
       await edit('agent', lastAgent, c.id);
     }),
   );
-  for (const block of view.querySelectorAll('.body pre')) {
+  for (const block of host.querySelectorAll('.body pre')) {
     const copy = document.createElement('button');
     copy.innerHTML = icon(Clipboard, 14);
     copy.title = '复制代码';
@@ -1270,28 +1346,229 @@ function conversation() {
     });
     block.append(copy);
   }
-  paintLive();
+  paintLive(host);
   $('#scroll').scrollTop = $('#scroll').scrollHeight;
-  if (!running) input.focus();
+  if (!running && host === view && !modal.open) input.focus({ preventScroll: true });
 }
-function paintLive() {
-  const live = $('#live'),
-    job = jobs.get(route);
+function paintLive(host = view) {
+  const live = host.querySelector('[data-part="live"]'),
+    job = jobs.get(host.task?.id);
   if (!live || !job) return;
-  const sc = $('#scroll'),
+  const sc = host.querySelector('[data-part="scroll"]'),
     follow = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
   live.querySelector('b').innerHTML =
-    logo(chat.agent) + names[chat.agent] + '<i class="pulse"></i>' + esc(job.activity);
+    logo(host.task.agent) + names[host.task.agent] + '<i class="pulse"></i>' + esc(job.activity);
   live.querySelector('.body').textContent = job.text;
   if (follow) sc.scrollTop = sc.scrollHeight;
 }
+
+// Both editors keep their own DOM and draft. Only the focused one owns the
+// canonical control IDs used by shortcuts and the project inspector.
+function namePane(host, active) {
+  host.id = active ? 'view' : 'peer';
+  for (const node of host.querySelectorAll('[data-part]'))
+    node.id = (active ? '' : 'peer-') + node.dataset.part;
+}
+function activatePane(host) {
+  if (host !== peer || !host.task || host.hidden) return;
+  ++generation;
+  closePreview(false);
+  [view, peer] = [peer, view];
+  namePane(peer, false);
+  namePane(view, true);
+  chat = view.task;
+  route = chat.id;
+  homeDir = chat.dir;
+  lastAgent = chat.agent;
+  if (filter && !panel.hidden) filter = chat.dir;
+  chrome();
+}
+function remember(host) {
+  const el = host.querySelector('[data-part=scroll]');
+  if (host.task && el)
+    positions.set(
+      host.task.id,
+      el.scrollHeight - el.scrollTop - el.clientHeight > 90 ? el.scrollTop : Infinity,
+    );
+}
+function mergePanes() {
+  ++splitVersion;
+  remember(peer);
+  peer.replaceChildren();
+  peer.task = null;
+  peer.hidden = true;
+  panes.classList.remove('split');
+  view.classList.remove('first-pane');
+  peer.classList.remove('first-pane');
+  view.style.order = '';
+  peer.style.order = '';
+  layout();
+}
+async function refreshPeer(id) {
+  const detail = await invoke('history', { id });
+  if (peer.task?.id !== id) return;
+  remember(peer);
+  conversation(detail, peer);
+  if (Number.isFinite(positions.get(id)))
+    peer.querySelector('[data-part=scroll]').scrollTop = positions.get(id);
+}
+let splitVersion = 0;
+async function openSplit(id, side = 'right') {
+  if (!chat) return;
+  if (!id || id === route) {
+    const sameProject = chats.filter((t) => t.id !== route && t.dir === chat.dir);
+    const next =
+      [...tabs].reverse().find((x) => sameProject.some((t) => t.id === x)) || sameProject[0]?.id;
+    if (!next) {
+      const current = chat;
+      const other = await invoke('create', {
+        dir: current.dir,
+        agent: current.agent,
+        model: current.models?.[current.agent] || '',
+      });
+      if (route !== current.id) return;
+      const data = await overview();
+      if (route !== current.id) return;
+      chats = data.chats;
+      id = other.id;
+    } else id = next;
+  }
+  const ticket = ++splitVersion,
+    original = chat.id;
+  const detail = await invoke('history', { id });
+  if (ticket !== splitVersion || chat?.id !== original) return;
+  closePreview(false);
+  remember(peer);
+  if (!tabs.includes(id)) tabs.push(id);
+  peer.hidden = false;
+  peer.classList.toggle('first-pane', side === 'left');
+  view.classList.toggle('first-pane', side !== 'left');
+  peer.style.order = side === 'left' ? '0' : '2';
+  view.style.order = side === 'left' ? '2' : '0';
+  panes.classList.add('split');
+  layout();
+  conversation(detail, peer);
+  if (Number.isFinite(positions.get(id)))
+    peer.querySelector('[data-part=scroll]').scrollTop = positions.get(id);
+  chrome();
+}
+async function openBeside(id, side) {
+  if (!chat) await go(id);
+  if (!chat) return;
+  const activeSide = view.classList.contains('first-pane') ? 'left' : 'right';
+  if (peer.task && id !== route && id !== peer.task.id && side === activeSide) {
+    ++splitVersion;
+    return go(id);
+  }
+  if (id === route) return openSplit(peer.task?.id, side === 'left' ? 'right' : 'left');
+  return openSplit(id, side);
+}
+async function closeTab(id) {
+  tabs = tabs.filter((t) => t !== id);
+  if (peer.task?.id === id) mergePanes();
+  if (route === id && peer.task) {
+    activatePane(peer);
+    mergePanes();
+  }
+  if (route === id) await go(tabs.at(-1) || 'home');
+  else chrome();
+}
+for (const event of ['pointerdown', 'focusin', 'click']) {
+  panes.addEventListener(event, (e) => activatePane(e.target.closest('[data-pane]')), true);
+}
+function configureGrip(grip, parent, key) {
+  let ratio = Number(localStorage.getItem(key)) || 0.5;
+  const set = (value) => {
+    ratio = Math.min(0.77, Math.max(0.23, value));
+    parent.style.setProperty('--ratio', `${ratio * 100}%`);
+    grip.setAttribute('aria-valuenow', Math.round(ratio * 100));
+    localStorage.setItem(key, ratio);
+  };
+  set(ratio);
+  grip.ondblclick = () => set(0.5);
+  grip.onkeydown = (e) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    set(ratio + (e.key === 'ArrowLeft' ? -0.03 : 0.03));
+  };
+  grip.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add('dragging');
+    grip.onpointermove = (event) => {
+      const rect = parent.getBoundingClientRect();
+      set((event.clientX - rect.left) / rect.width);
+    };
+    grip.onlostpointercapture = () => {
+      grip.onpointermove = null;
+      grip.classList.remove('dragging');
+    };
+  };
+}
+configureGrip($('#split-grip'), panes, 'editor-split');
+configureGrip($('#preview-grip'), editors, 'preview-split');
+const tabMime = 'application/x-terndock-tab';
+document.addEventListener('dragstart', (e) => {
+  const tab = e.target.closest('[data-tab-id], .leaf');
+  if (!tab) return;
+  e.dataTransfer.setData(tabMime, tab.dataset.tabId || tab.dataset.id);
+  e.dataTransfer.effectAllowed = 'move';
+});
+function clearDrop() {
+  delete panes.dataset.drop;
+  document
+    .querySelectorAll('.insert-before,.insert-after')
+    .forEach((b) => b.classList.remove('insert-before', 'insert-after'));
+}
+document.addEventListener('dragend', clearDrop);
+document.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer.types.includes(tabMime)) return;
+  clearDrop();
+  const tab = e.target.closest('[data-tab-id]');
+  if (tab) {
+    e.preventDefault();
+    const r = tab.getBoundingClientRect();
+    tab.classList.add(e.clientX < r.left + r.width / 2 ? 'insert-before' : 'insert-after');
+  } else if (chat && panes.contains(e.target)) {
+    e.preventDefault();
+    const r = panes.getBoundingClientRect();
+    const grip = $('#split-grip');
+    const boundary = grip.offsetWidth ? grip.getBoundingClientRect().left - r.left : r.width / 2;
+    panes.style.setProperty('--drop-x', boundary + 'px');
+    panes.dataset.drop = e.clientX < r.left + boundary ? 'left' : 'right';
+  }
+});
+document.addEventListener('drop', (e) => {
+  const id = e.dataTransfer.getData(tabMime);
+  if (!id || !chats.some((c) => c.id === id)) return;
+  const tab = e.target.closest('[data-tab-id]');
+  const side = panes.dataset.drop;
+  const after = tab?.classList.contains('insert-after');
+  clearDrop();
+  if (tab && id !== tab.dataset.tabId) {
+    e.preventDefault();
+    tabs = tabs.filter((x) => x !== id);
+    tabs.splice(tabs.indexOf(tab.dataset.tabId) + (after ? 1 : 0), 0, id);
+    chrome();
+  } else if (side && panes.contains(e.target)) {
+    e.preventDefault();
+    guard(openBeside)(id, side);
+  }
+});
 async function go(next) {
+  if (peer.task?.id === next && next) {
+    activatePane(peer);
+    $('#prompt')?.focus();
+    return;
+  }
+  if (next === 'home') mergePanes();
   const oldScroll = $('#scroll');
   const restoreScroll =
     oldScroll && oldScroll.scrollHeight - oldScroll.scrollTop - oldScroll.clientHeight > 90;
   if (chat && oldScroll) positions.set(chat.id, restoreScroll ? oldScroll.scrollTop : Infinity);
   const gen = ++generation;
-  const data = await invoke('overview');
+  const data = await overview();
   if (gen !== generation) return;
   if (gen === 1 && data.auto_update) checkLatestUpdate(data);
   chats = data.chats;
@@ -1309,7 +1586,13 @@ async function go(next) {
   const detail = current ? await invoke('history', { id: next }) : null;
   if (gen !== generation) return;
   if (next !== route && current && filter && !panel.hidden) filter = current.dir;
-  if (next !== route || !detail) closePreview();
+  if (next !== route || !detail) closePreview(false);
+  if (!detail && peer.task) {
+    activatePane(peer);
+    mergePanes();
+    chrome();
+    return;
+  }
   chat = detail;
   route = current ? next : 'home';
   if (current && !tabs.includes(next)) tabs.push(next);
@@ -1319,22 +1602,27 @@ async function go(next) {
     lastAgent = current.agent;
   }
   chrome();
-  view.className = chat ? 'chat' : '';
+  view.classList.toggle('chat', !!chat);
   if (chat) {
     conversation();
     if (Number.isFinite(positions.get(chat.id))) $('#scroll').scrollTop = positions.get(chat.id);
-  } else home();
+  } else {
+    view.task = null;
+    home();
+  }
 }
 async function edit(field, value, id = route) {
   await invoke('change', { id, field, value });
   modal.close();
   if (field === 'delete') {
     if (chat?.id === id) homeDir = '';
+    if (peer.task?.id === id) mergePanes();
     tabs = tabs.filter((t) => t !== id);
     drafts.delete(id);
     positions.delete(id);
     contexts.delete(id);
   }
+  if (peer.task?.id === id) await refreshPeer(id);
   await go(route);
 }
 function localCommand(text) {
@@ -1380,7 +1668,7 @@ async function send() {
   events.onmessage = (event) => {
     if (jobs.has(id)) {
       jobs.set(id, event);
-      if (route === id) paintLive();
+      for (const host of [view, peer]) if (host.task?.id === id) paintLive(host);
     }
   };
   c.messages.push({ role: 'user', text, agent: c.agent });
@@ -1400,11 +1688,265 @@ async function send() {
     jobs.delete(id);
     if (route === id) await go(route);
     else {
-      const data = await invoke('overview');
+      const data = await overview();
       chats = data.chats;
+      if (peer.task?.id === id) await refreshPeer(id);
       chrome();
     }
   }
+}
+
+function dismissMenu() {
+  $('.workspace-menu')?.remove();
+}
+function showMenu(event, items) {
+  const menu = document.createElement('div');
+  menu.className = 'workspace-menu';
+  menu.setAttribute('role', 'menu');
+  const previous = document.activeElement;
+  for (const item of items) {
+    if (!item) continue;
+    if (item === '-') {
+      if (menu.lastElementChild?.tagName === 'BUTTON') menu.append(document.createElement('hr'));
+      continue;
+    }
+    const [title, glyph, run, hint] = item;
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.setAttribute('role', 'menuitem');
+    if (title.includes('删除')) el.className = 'danger';
+    el.innerHTML = icon(glyph, 15) + esc(title) + (hint ? `<kbd>${esc(hint)}</kbd>` : '');
+    el.onclick = () => {
+      menu.remove();
+      guard(run)();
+    };
+    menu.append(el);
+  }
+  if (menu.lastElementChild?.tagName === 'HR') menu.lastElementChild.remove();
+  if (!menu.childElementCount) return;
+  document.body.append(menu);
+  menu.style.left = Math.max(6, Math.min(event.clientX, innerWidth - menu.offsetWidth - 6)) + 'px';
+  menu.style.top = Math.max(6, Math.min(event.clientY, innerHeight - menu.offsetHeight - 6)) + 'px';
+  const itemsList = [...menu.querySelectorAll('button')];
+  menu.onkeydown = (e) => {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      menu.remove();
+      previous?.focus({ preventScroll: true });
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault();
+      const i = itemsList.indexOf(document.activeElement);
+      const index =
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? itemsList.length - 1
+            : (i + (e.key === 'ArrowDown' ? 1 : -1) + itemsList.length) % itemsList.length;
+      itemsList[index].focus();
+    }
+  };
+  if (!event.clientX && !event.clientY) itemsList[0].focus();
+}
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!e.target.closest('.workspace-menu')) dismissMenu();
+  },
+  true,
+);
+window.addEventListener('resize', dismissMenu);
+window.addEventListener('blur', dismissMenu);
+window.addEventListener(
+  'scroll',
+  (e) => {
+    if (!e.target.closest?.('.workspace-menu')) dismissMenu();
+  },
+  true,
+);
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.key === 'Escape' && $('.workspace-menu') && !e.target.closest('.workspace-menu')) {
+      e.preventDefault();
+      dismissMenu();
+    }
+  },
+  true,
+);
+document.addEventListener('contextmenu', (e) => {
+  dismissMenu();
+  if (modal.open || e.target.closest('input,textarea,select,[contenteditable]')) return;
+  e.preventDefault();
+  const target = e.target;
+  const copy = async (text) => {
+    await navigator.clipboard.writeText(text);
+    notify('已复制');
+  };
+  const selection = window.getSelection()?.toString();
+  const menu = (items) => showMenu(e, items);
+  const task = target.closest('[data-tab-id],.leaf,.card');
+  const project = target.closest('.tree-entry');
+  const file = target.closest('.file-row,.git-entry,.preview-bar,#reader');
+  const article = target.closest('article');
+  const host = target.closest('[data-pane]');
+  if (host && host === peer) activatePane(host);
+  if (task || target.closest('.contextbar')) {
+    const id = task?.dataset.tabId || task?.dataset.id || route;
+    const c = chats.find((x) => x.id === id);
+    if (!c) return;
+    const active = c.status === 'running';
+    const atTask = (action) => async () => {
+      if (route !== id) await go(id);
+      if (route === id) view.querySelector(`.contextbar [data-action="${action}"]`)?.click();
+    };
+    const beside = (side) => () => openBeside(id, side);
+    return menu([
+      ['打开对话', MessageSquarePlus, () => go(id)],
+      ['在右侧打开', Columns2, beside('right')],
+      ['在左侧打开', Columns2, beside('left')],
+      !peer.hidden && [
+        '合并窗格',
+        PanelRightClose,
+        () => {
+          mergePanes();
+          chrome();
+        },
+      ],
+      '-',
+      !active && ['重命名', Pencil, atTask('rename')],
+      active
+        ? ['停止执行', Square, () => invoke('stop', { id })]
+        : [
+            c.status === 'done' ? '重新打开' : '标记完成',
+            Check,
+            () => moveTask(id, c.status === 'done' ? 'waiting' : 'done'),
+          ],
+      !active && [
+        '归档并继续',
+        Archive,
+        async () => {
+          if (route !== id) await go(id);
+          if (route === id) await runLocal('archive');
+        },
+        '/archive',
+      ],
+      ['归档历史', History, () => openHistory(c, dialog), '/history'],
+      '-',
+      ['复制项目路径', Copy, () => copy(c.dir)],
+      tabs.includes(id) && ['关闭标签页', X, () => closeTab(id)],
+      task?.dataset.tabId &&
+        tabs.length > 1 && [
+          '关闭其他标签页',
+          PanelRightClose,
+          async () => {
+            await go(id);
+            mergePanes();
+            tabs = [id];
+            chrome();
+          },
+        ],
+      !active && [
+        '删除本地对话…',
+        Trash2,
+        async () => {
+          if (route !== id) await go(id);
+          if (route === id) confirmRemoval();
+        },
+      ],
+    ]);
+  }
+  if (project || target.closest('.file-root')) {
+    const dir = project?.querySelector('[data-root]')?.dataset.root || chat?.dir;
+    if (!dir) return;
+    return menu([
+      ['在项目中新建对话', FilePlus2, () => startIn(dir, lastAgent)],
+      [
+        '查看项目看板',
+        Columns3,
+        () => {
+          filter = dir;
+          boardVisibility(true);
+          board();
+        },
+      ],
+      ['复制项目名称', Clipboard, () => copy(base(dir))],
+      ['复制项目路径', Copy, () => copy(dir)],
+      project && [
+        folded.has(dir) ? '展开项目' : '折叠项目',
+        Folder,
+        () => project.querySelector('[data-action=folder]').click(),
+      ],
+    ]);
+  }
+  if (file && chat) {
+    const path = file.dataset.path || file.dataset.previewPath || preview?.path;
+    if (!path) return;
+    const folder = file.classList.contains('folder-row');
+    const op = file.closest('.change')?.querySelector('.ico');
+    const dir = chat.dir;
+    const full = dir.replace(/[\\/]$/, '') + '/' + path;
+    return menu([
+      selection && target.closest('#reader') && ['复制所选内容', Clipboard, () => copy(selection)],
+      folder
+        ? [
+            file.getAttribute('aria-expanded') === 'true' ? '折叠目录' : '展开目录',
+            Folder,
+            () => file.click(),
+          ]
+        : ['预览文件', FileCode2, () => previewFile(chat, path)],
+      file.classList.contains('git-entry') &&
+        file.dataset.previewMode !== 'file' && ['查看差异', GitBranch, () => file.click()],
+      op && [
+        op.dataset.action === 'stage' ? '暂存更改' : '取消暂存',
+        op.dataset.action === 'stage' ? Plus : Minus,
+        () => op.click(),
+      ],
+      '-',
+      ['引用到当前对话', AtSign, () => reference(path)],
+      ['复制相对路径', Clipboard, () => copy(path)],
+      ['复制完整路径', Copy, () => copy(dir.includes('\\') ? full.replaceAll('/', '\\') : full)],
+      ['刷新项目资源', RefreshCw, inspector],
+    ]);
+  }
+  if (host?.task) {
+    const text = article?.querySelector('.body')?.innerText;
+    return menu([
+      selection && ['复制所选内容', Clipboard, () => copy(selection)],
+      text && ['复制消息', Copy, () => copy(text)],
+      text && [
+        '引用到输入框',
+        AtSign,
+        () => {
+          const input = $('#prompt');
+          input.setRangeText(
+            '> ' + text.replaceAll('\n', '\n> ') + '\n',
+            input.selectionStart,
+            input.selectionEnd,
+            'end',
+          );
+          input.oninput();
+          input.focus();
+        },
+      ],
+      '-',
+      ['左右拆分对话', Columns2, () => openSplit()],
+      !jobs.has(route) && ['归档并继续', Archive, () => runLocal('archive')],
+      ['归档历史', History, () => runLocal('history')],
+    ]);
+  }
+  menu([
+    ['新对话', MessageSquarePlus, () => newChat(), 'Ctrl N'],
+    ['打开项目', FolderOpen, async () => startIn(await pickProject(), lastAgent), 'Ctrl O'],
+    ['任务看板', Columns3, openBoard],
+    ['Agent 设置', Settings, () => settingsDialog()],
+  ]);
+});
+function confirmRemoval() {
+  const id = route;
+  dialog(
+    '删除本地对话？',
+    `<p>将一并删除「${esc(chat.title)}」的所有阶段归档和问题，无法撤销。原生 CLI 历史与项目文件会保留。</p><button class="btn danger" data-action="delete" data-id="${esc(id)}">确认删除</button>`,
+  );
 }
 function dialog(title, content) {
   modal.innerHTML = `<div class="row"><h2>${title}</h2><div class="grow"></div>${button('cancel', X, '关闭')}</div>${content}`;
@@ -1445,6 +1987,8 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
     <div class="pref-main">${providers}
     <section data-page="tools" hidden><h2>任务与插件</h2><label class="pref-enable">自动接入任务 MCP<input id="task-mcp" type="checkbox" ${cfg.task_mcp !== false ? 'checked' : ''}></label>
     <p>Codex 和 Claude Code 可以更新当前任务、提出问题和读取回答。Antigravity 使用原生会话。此设置不会修改 CLI 的全局配置。</p>
+    <label class="pref-enable">任务完成后自动归档<input id="auto-archive" type="checkbox" ${cfg.auto_archive !== false ? 'checked' : ''}></label>
+    <p>标记完成时保存本地摘要、原始对话和 Git 快照，不调用模型。普通回复结束不会触发。</p>
     <h3>本地插件</h3><code>${esc(data.plugin_root)}</code><p>快捷指令插件只向输入框插入草稿。其他类型仅显示清单，不执行命令。</p>
     ${data.plugins.map((p) => `<label class="pref-enable">${esc(p.name)} · ${esc(p.version)}<input type="checkbox" data-plugin="${esc(p.id)}" ${p.enabled ? 'checked' : ''}></label><p>${esc(p.description)}</p>`).join('') || '<p>尚未发现插件。</p>'}</section>
     <section data-page="updates" hidden><h2>版本更新</h2><p>当前版本 ${version} · GitHub Releases</p><label class="pref-enable">启动时检查更新<input type="checkbox" id="auto-update" ${cfg.auto_update ? 'checked' : ''}></label><label class="pref-field" for="update-repo">更新仓库</label><input id="update-repo" value="${esc(cfg.update_repo)}"><label class="pref-field" for="update-channel">更新通道</label><select id="update-channel"><option value="stable">稳定版</option><option value="beta">含测试版</option></select><div class="pref-field row"><button type="button" class="btn" data-action="update-check">${icon(Download, 14)}检查更新</button><span id="update-result"></span></div></section></div>
@@ -1563,6 +2107,7 @@ async function settingsDialog(preferred = chat?.agent || lastAgent) {
       const next = structuredClone(cfg);
       next.auto_update = q('#auto-update').checked;
       next.task_mcp = q('#task-mcp').checked;
+      next.auto_archive = q('#auto-archive').checked;
       next.update_channel = q('#update-channel').value;
       next.update_repo = q('#update-repo').value.trim();
       if (!/^[\w.-]+\/[\w.-]+$/.test(next.update_repo)) {
@@ -1674,9 +2219,13 @@ document.addEventListener(
         await go(id);
         break;
       case 'close':
-        tabs = tabs.filter((t) => t !== id);
-        if (route === id) await go(tabs.at(-1) || 'home');
-        else chrome();
+        await closeTab(id);
+        break;
+      case 'split':
+        if (!peer.hidden) {
+          mergePanes();
+          chrome();
+        } else await openSplit();
         break;
       case 'cancel':
         modal.close();
@@ -1801,13 +2350,10 @@ document.addEventListener(
         await edit('reset', '');
         break;
       case 'remove':
-        dialog(
-          '删除本地对话？',
-          '<p>将一并删除此任务的所有阶段归档和问题，无法撤销。原生 CLI 历史与项目文件会保留。</p><button class="btn danger" data-action="delete">确认删除</button>',
-        );
+        confirmRemoval();
         break;
       case 'delete':
-        await edit('delete', '');
+        await edit('delete', '', id);
         break;
     }
   }),
@@ -1836,6 +2382,14 @@ document.addEventListener(
       else if (preview) closePreview();
     }
     if (modal.open || !(e.ctrlKey || e.metaKey)) return;
+    if (e.key === '\\') {
+      e.preventDefault();
+      if (!peer.hidden) {
+        mergePanes();
+        chrome();
+      } else await openSplit();
+      return;
+    }
     if (e.key === ',') {
       e.preventDefault();
       await settingsDialog();

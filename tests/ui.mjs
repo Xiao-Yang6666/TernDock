@@ -1,9 +1,15 @@
+import { diffRows } from '../ui/diff.js';
 import { chromium } from 'playwright-core';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { archiveMaterial, handoff } from '../ui/context.js';
 import { mkdirSync } from 'node:fs';
 
+const hunks = diffRows('@@ -12,3 +16,2 @@\n one\n-old\n-extra\n+new\n@@ -42 +45 @@\n+tail');
+assert.deepEqual(hunks[2], { left: [13, 'old'], right: [17, 'new'], changed: true });
+assert.deepEqual(hunks[3].left, [14, 'extra']);
+assert.equal(hunks[3].right, undefined);
+assert.deepEqual(hunks.at(-1).right, [45, 'tail']);
 const stream = Array.from({ length: 100 }, (_, i) => ({
   role: i % 2 ? 'assistant' : 'user',
   text: String(i).repeat(3000),
@@ -95,7 +101,11 @@ try {
               { path: 'README.md', xy: '??' },
             ],
           };
-        if (cmd === 'git_file') return { content: '@@ -1 +1 @@\n-fn old() {}\n+fn main() {}' };
+        if (cmd === 'git_file')
+          return {
+            content:
+              '@@ -1,4 +1,5 @@\n fn main() {\n-    let count = 0;\n+    let count = tasks.len();\n+    println!("{count}");\n     start();\n }',
+          };
         if (cmd === 'read_file')
           return {
             content: arg.relative.endsWith('.md')
@@ -133,7 +143,7 @@ try {
             ? [{ name: 'main.rs', folder: false }]
             : [
                 { name: 'src', folder: true },
-                { name: 'ui', folder: true },
+                { name: 'java/com/example/demo', folder: true },
                 { name: 'Cargo.toml', folder: false },
                 { name: 'README.md', folder: false },
               ];
@@ -260,7 +270,14 @@ try {
   await page.keyboard.press('Escape');
   await click('.git-entry:has-text("main.rs")');
   await page.waitForSelector('#reader .added');
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.waitForSelector('#reader .diff-columns .added');
+  assert.equal(await page.locator('#reader .gap').count(), 1);
   await shot('diff');
+  await click('#reader [data-mode=inline]');
+  await page.waitForSelector('#reader .diff-inline');
+  await click('#reader [data-mode=split]');
+  await page.setViewportSize({ width: 1180, height: 765 });
   await click('[data-action=preview-close]');
   await click('.file-item [data-action=reference]');
   assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
@@ -454,6 +471,62 @@ try {
   await click('[data-tab=original]');
   assert.match(await page.innerText('#archive-content'), /修复 SSH/);
   await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1640, height: 890 });
+  await click('#navigation [data-action=new]');
+  await page.waitForSelector('.recent-project');
+  assert.equal(await page.innerText('.recent-project strong'), 'TernTTY');
+  assert.equal(await page.innerText('.recent-project small'), 'E:\\Dev\\TernTTY');
+  await page.waitForSelector('#toast', { state: 'hidden', timeout: 5500 });
+  await shot('projects');
+  await page.keyboard.press('Escape');
+  const otherTab = page.locator('#tabs [data-tab-id]:has-text("整理项目配置")');
+  await otherTab.click({ button: 'right' });
+  await page.waitForSelector('.workspace-menu');
+  await shot('menu');
+  await click('.workspace-menu button:has-text("在右侧打开")');
+  await page.waitForSelector('#peer-prompt');
+  await page.fill('#prompt', '归档后的草稿');
+  assert.equal(await page.inputValue('#peer-prompt'), '先别发送');
+  await page.click('#peer-prompt');
+  await page.fill('#prompt', '右侧草稿');
+  assert.equal(await page.inputValue('#peer-prompt'), '归档后的草稿');
+  assert.equal(await page.innerText('#view .name span'), '整理项目配置');
+  const splitGrip = await page.locator('#split-grip').boundingBox();
+  await page.mouse.move(splitGrip.x, splitGrip.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(splitGrip.x + 78, splitGrip.y + 80, { steps: 6 });
+  await page.mouse.up();
+  assert.ok((await page.locator('#split-grip').boundingBox()).x > splitGrip.x + 45);
+  await page.mouse.move(680, 385);
+  await shot('split');
+  await page.press('#prompt', 'Enter');
+  await page.waitForSelector('#view .user:has-text("右侧草稿")');
+  assert.equal(await page.inputValue('#peer-prompt'), '归档后的草稿');
+  await click('#bar [data-action=split]');
+  assert.equal(await page.isVisible('#peer'), false);
+  const archivedTab = page.locator('#tabs [data-tab-id]:has-text("今天整理日志")');
+  await archivedTab.dragTo(page.locator('#panes'), { targetPosition: { x: 80, y: 160 } });
+  await page.waitForSelector('#peer-prompt');
+  assert.ok(
+    (await page.locator('#peer').boundingBox()).x < (await page.locator('#view').boundingBox()).x,
+  );
+  const firstTab = page.locator('#tabs [data-tab-id]').first();
+  await archivedTab.dragTo(firstTab, { targetPosition: { x: 3, y: 9 } });
+  assert.match(await firstTab.innerText(), /今天整理日志/);
+  const thirdTab = page.locator('#tabs [data-tab-id]:has-text("查看构建流程")');
+  const rightEdge = (await page.locator('#panes').boundingBox()).width - 40;
+  await thirdTab.dragTo(page.locator('#panes'), { targetPosition: { x: rightEdge, y: 155 } });
+  await page.waitForSelector('#view .name:has-text("查看构建流程")');
+  assert.match(await page.innerText('#peer .name'), /今天整理日志/);
+  assert.equal(await page.inputValue('#peer-prompt'), '归档后的草稿');
+  await page.locator('.git-entry:has-text("main.rs")').click({ button: 'right' });
+  await click('.workspace-menu button:has-text("查看差异")');
+  await page.waitForSelector('#reader .diff-columns');
+  await page.keyboard.press('Escape');
+  await page.locator('.folder-row').first().click({ button: 'right' });
+  assert.ok(await page.isVisible('.workspace-menu button:has-text("复制完整路径")'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.workspace-menu', { state: 'hidden' });
   assert.deepEqual(errors, []);
   console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');
 } finally {

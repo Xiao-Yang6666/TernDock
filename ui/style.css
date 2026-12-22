@@ -272,7 +272,7 @@ i {
 .agy {
   color: #91b6fc;
 }
-#view {
+:is(#view,#peer) {
   overflow: auto;
   background: radial-gradient(ellipse 56% 53% at 53% -12%, #65dfbe0f, transparent);
 }
@@ -515,7 +515,7 @@ h1 {
   font-size: 12px;
   color: #758294;
 }
-#view.chat {
+:is(#view,#peer).chat {
   overflow: hidden;
   background: var(--bg);
 }
@@ -543,21 +543,21 @@ h1 {
   height: 27px;
   font-size: 12px;
 }
-#scroll {
+:is(#scroll,#peer-scroll) {
   overflow: auto;
   scrollbar-gutter: stable both-edges;
 }
-#messages,
-#bottom {
+:is(#messages,#peer-messages),
+:is(#bottom,#peer-bottom) {
   width: min(820px, 90%);
   margin: auto;
 }
-#messages {
+:is(#messages,#peer-messages) {
   padding: 16px 0 24px;
   min-height: 100%;
   overflow-wrap: anywhere;
 }
-#messages:has(.intro) {
+:is(#messages,#peer-messages):has(.intro) {
   display: grid;
   place-items: center;
 }
@@ -614,7 +614,7 @@ article > b {
   line-height: 1.8;
 }
 .user .body,
-#live .body {
+:is(#live,#peer-live) .body {
   white-space: pre-wrap;
 }
 .user .body {
@@ -686,14 +686,14 @@ article > b {
 .failure svg {
   margin-top: 2px;
 }
-#bottom {
+:is(#bottom,#peer-bottom) {
   padding: 8px 0 22px;
 }
 .composer {
   padding: 11px 12px;
   border-radius: 15px;
 }
-#prompt {
+:is(#prompt,#peer-prompt) {
   min-height: 58px;
   line-height: 1.6;
   padding: 4px 6px 12px;
@@ -734,7 +734,7 @@ article > b {
   margin: 0 0 5px;
   border-bottom: 1px solid var(--stroke);
 }
-#context {
+:is(#context,#peer-context) {
   height: clamp(72px, 18vh, 220px);
   background: var(--bg);
   padding: 10px;
@@ -847,7 +847,7 @@ dialog .note {
   .intro .row {
     margin-top: 5px;
   }
-  #bottom {
+  :is(#bottom,#peer-bottom) {
     padding-bottom: 10px;
   }
   .launch {

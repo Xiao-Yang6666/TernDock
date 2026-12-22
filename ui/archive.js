@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
+import { renderDiff } from './diff.js';
 import { archiveMaterial } from './context.js';
 import { esc, names } from './format.js';
 const $ = (selector) => document.querySelector(selector);
 export { openArchive, openHistory };
 
 function changesView(g) {
+  if (g.snapshot_error) return '<p>未能读取 Git 快照 · ' + esc(g.snapshot_error) + '</p>';
   if (g.skipped) return '<p>此阶段未保存 Git 快照。</p>';
   if (!g.available) return '<p>归档时项目未使用 Git。</p>';
   const reference = !g.base ? '暂存区' : g.from_start ? '阶段首条消息时的提交' : '归档时的 HEAD';
@@ -15,13 +17,7 @@ function changesView(g) {
   return `<strong>${esc(g.branch)} · ${esc(g.base?.slice(0, 9) || '无基线')} → 工作区</strong>
     <p>相对${reference}。包含同目录中其他操作的影响，未跟踪文件只记录路径。</p>
     ${comparison}<h4>归档时的工作区状态</h4><pre>${esc(status || '工作区干净')}${g.truncated ? '\n… 未列出全部文件' : ''}</pre>
-    <h4>已跟踪文件差异</h4><pre class="saved-patch">${(g.patch || '没有差异')
-      .split('\n')
-      .map(
-        (l) =>
-          `<span class="${l.startsWith('+') ? 'added' : l.startsWith('-') ? 'removed' : ''}">${esc(l)}</span>`,
-      )
-      .join('\n')}${g.patch_truncated ? '\n… 快照已截断至 256 KiB' : ''}</pre>`;
+    <h4>已跟踪文件差异</h4><div class="saved-patch">${esc(g.patch_error || '没有差异')}</div>${g.patch_truncated ? '<small>快照已截断至 256 KiB</small>' : ''}`;
 }
 function originalView(messages) {
   const roles = { user: '我', answer: '用户回答', handoff: '交接内容', error: '错误' };
@@ -79,6 +75,11 @@ async function openHistory(c, dialog) {
           ? originalView(detail.messages)
           : `<small>${new Date(current.created).toLocaleString()} · ${esc(agents.join(' / '))} · ${detail.messages.length} 条记录</small>
       <h3>${esc(current.title)}</h3><pre>${esc(detail.summary)}</pre>`;
+    if (which === 'changes' && detail.changes.patch)
+      renderDiff(content.querySelector('.saved-patch'), detail.changes.patch, [
+        detail.changes.base?.slice(0, 9) || '暂存区',
+        '归档时的工作区',
+      ]);
     content.scrollTop = 0;
   };
   const select = async (row) => {

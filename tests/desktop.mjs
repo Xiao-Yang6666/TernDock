@@ -31,6 +31,12 @@ git(
 );
 writeFileSync(resolve(root, 'project/src/main.rs'), 'fn main() { println!("ok"); }');
 writeFileSync(resolve(root, 'project/新 文件.md'), '# Welcome');
+mkdirSync(resolve(root, 'project/src/main/java/com/example/demo'), { recursive: true });
+mkdirSync(resolve(root, 'project/src/main/resources'), { recursive: true });
+writeFileSync(
+  resolve(root, 'project/src/main/java/com/example/demo/DemoApplication.java'),
+  'class DemoApplication {}',
+);
 const mockDir = resolve('target/smoke');
 for (const p of ['codex', 'agy', 'claude']) assert(existsSync(resolve(mockDir, p + '.exe')));
 async function launch(check) {
@@ -67,7 +73,7 @@ async function launch(check) {
     }
     page.setDefaultTimeout(6000);
     page.on('pageerror', (e) => console.error(e.message));
-    await page.waitForSelector('.launch');
+    await page.waitForSelector('.launch', { timeout: 20000 });
     try {
       const second = spawn(resolve('target/debug/terndock.exe'), [], { env, windowsHide: true });
       const [exit] = await once(second, 'exit');
@@ -104,6 +110,7 @@ await launch(async (page) => {
   await page.fill('#default-claude', 'opus');
   await page.click('[data-pref=tools]');
   await page.check('[data-plugin=review-prompts]');
+  await page.uncheck('#auto-archive');
   await page.click('#settings-form [type=submit]');
   await page.waitForSelector('#modal', { state: 'hidden' });
   await page.click('#prompts');
@@ -111,12 +118,16 @@ await launch(async (page) => {
   assert.match(await page.inputValue('#prompt'), /检查当前改动/);
   await page.fill('#prompt', '');
   await page.click('#files .folder-row');
+  await page.click('#files .folder-row:has-text("main")');
+  await page.click('#files .folder-row:has-text("java/com/example/demo")');
+  await page.waitForSelector('.file-row:has-text("DemoApplication.java")');
+  await page.waitForSelector('.folder-row:has-text("resources")');
   await page.click('#files .file-row:has-text("main.rs")');
   await page.waitForSelector('#reader .source');
   assert.match(await page.innerText('#reader'), /println/);
   assert.equal(await page.inputValue('#prompt'), '');
   await page.keyboard.press('Escape');
-  await page.click('.file-item [data-action=reference]');
+  await page.click('.file-item:has-text("main.rs") [data-action=reference]');
   assert.match(await page.inputValue('#prompt'), /src\/main.rs/);
   await page.waitForSelector('.git-summary:has-text("main")');
   await page.click('.git-entry:has-text("main.rs")');
@@ -288,6 +299,71 @@ await launch(async (page) => {
   await page.waitForSelector('#archive-content:has-text("交接摘要确认")');
   await page.click('[data-tab=changes]');
   assert.doesNotMatch(await page.innerText('.saved-patch'), /second phase/);
+  await page.keyboard.press('Escape');
+  await page.click('.agent-pref');
+  await page.click('[data-pref=tools]');
+  await page.check('#auto-archive');
+  await page.click('#settings-form [type=submit]');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  await page.fill('#prompt', '第三阶段需求');
+  await page.click('.send');
+  await page.waitForSelector('.assistant');
+  await page.click('.contextbar [data-action=done]');
+  await page.waitForSelector('.phase-intro:has-text("任务已完成")');
+  await page.click('.phase-intro [data-action=history]');
+  await page.waitForSelector('#archive-content:has-text("第三阶段需求")');
+  assert.equal(await page.locator('[data-phase]').count(), 3);
+  await page.keyboard.press('Escape');
+  await page.click('[data-action=done]');
+  await page.waitForSelector('.contextbar .waiting');
+  await page.click('[data-action=done]');
+  await page.waitForSelector('.contextbar .done');
+  await page.click('.phase-intro [data-action=history]');
+  await page.waitForSelector('#archive-content h3');
+  assert.equal(await page.locator('[data-phase]').count(), 3);
+  await page.keyboard.press('Escape');
+  const taskId = await page.locator('#tabs .on').getAttribute('data-tab-id');
+  for (const [phase, prompt] of [
+    [4, '第四阶段看板'],
+    [5, '第五阶段 MCP'],
+  ]) {
+    await page.fill('#prompt', prompt);
+    await page.click('.send');
+    await page.waitForSelector('.assistant');
+    await page.waitForSelector('.contextbar .waiting');
+    if (phase === 4) {
+      await page.click('#navigation [data-action=board]');
+      await page.selectOption('[data-status=waiting] [data-move="' + taskId + '"]', 'done');
+      await page.waitForSelector('[data-status=done] [data-move="' + taskId + '"]');
+      await page.click('[data-action=board-close]');
+    } else {
+      const response = execFileSync(
+        resolve('target/debug/terndock.exe'),
+        ['--mcp', resolve(root, 'workspace.sqlite'), taskId],
+        {
+          input:
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 3,
+              method: 'tools/call',
+              params: { name: 'terndock_update_task', arguments: { status: 'done' } },
+            }) + '\n',
+          windowsHide: true,
+          encoding: 'utf8',
+        },
+      );
+      assert.ok(JSON.parse(response).result.content);
+      assert.doesNotMatch(response, /"isError":true/);
+    }
+    await page.waitForSelector('.phase-intro:has-text("任务已完成")');
+    await page.click('.phase-intro [data-action=history]');
+    await page.waitForSelector('#archive-content:has-text("' + prompt + '")');
+    assert.equal(await page.locator('[data-phase]').count(), phase);
+    await page.click('[data-tab=changes]');
+    await page.waitForSelector('#archive-content .diff-columns');
+    assert.match(await page.innerText('.saved-patch'), /second phase/);
+    await page.keyboard.press('Escape');
+  }
 });
 console.log(
   'PASS Tauri IPC, child processes, resume, cancellation, archives, AI summary, Git snapshot and SQLite restart',

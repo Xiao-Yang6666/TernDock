@@ -1,25 +1,25 @@
-#local-commands {
+:is(#local-commands,#peer-local-commands) {
   padding: 4px 0 8px;
   border-bottom: 1px solid var(--stroke);
   margin: 0 0 6px;
 }
-#local-commands button {
+:is(#local-commands,#peer-local-commands) button {
   width: 100%;
   padding: 7px 9px;
   justify-content: flex-start;
   color: var(--text);
 }
-#local-commands button[hidden] {
+:is(#local-commands,#peer-local-commands) button[hidden] {
   display: none;
 }
-#local-commands button:hover,
-#local-commands button:focus-visible {
+:is(#local-commands,#peer-local-commands) button:hover,
+:is(#local-commands,#peer-local-commands) button:focus-visible {
   background: var(--soft);
 }
-#local-commands small {
+:is(#local-commands,#peer-local-commands) small {
   margin-left: auto;
 }
-#local-commands svg,
+:is(#local-commands,#peer-local-commands) svg,
 .phase-divider:hover {
   color: var(--accent);
 }
