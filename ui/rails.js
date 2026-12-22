@@ -257,8 +257,21 @@ export function installRails({
     return [...items, '-'];
   }
   function commands() {
-    return plugins.flatMap(p => p.id === 'git-history' || !p.capabilities.includes('composer') ? [] :
-      (p.prompts || []).map(text => [p.name + ' · ' + text, () => insert(text), '插入草稿']));
+    return plugins.flatMap((p) =>
+      p.id === 'git-history' || !p.capabilities.includes('composer')
+        ? []
+        : (p.prompts || []).map((text) => [p.name + ' · ' + text, () => insert(text), '插入草稿']),
+    );
   }
-  return { commands, configure, render, sync, handle, choose, selected, placementMenu, positionLabel };
+  return {
+    commands,
+    configure,
+    render,
+    sync,
+    handle,
+    choose,
+    selected,
+    placementMenu,
+    positionLabel,
+  };
 }

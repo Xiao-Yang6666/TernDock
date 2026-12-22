@@ -8,9 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 // Keep WebView2's profile on the user volume. The hosted runner's workspace is a separate drive.
-const root = mkdtempSync(process.env.CI && process.env.LOCALAPPDATA
-  ? resolve(process.env.LOCALAPPDATA, 'TernDock-smoke-')
-  : resolve('target/smoke/db-'));
+const root = mkdtempSync(
+  process.env.CI && process.env.LOCALAPPDATA
+    ? resolve(process.env.LOCALAPPDATA, 'TernDock-smoke-')
+    : resolve('target/smoke/db-'),
+);
 mkdirSync(resolve(root, 'project/src'), { recursive: true });
 mkdirSync(resolve(root, 'plugins/example-panel'), { recursive: true });
 writeFileSync(
@@ -87,14 +89,16 @@ async function launch(check) {
     ...process.env,
     TERNDOCK_TEST_DIR: root,
     WEBVIEW2_USER_DATA_FOLDER: resolve(root, 'profile'),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port +
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+      '--remote-debugging-port=' +
+      port +
       ' --disable-gpu --disable-background-timer-throttling --disable-renderer-backgrounding',
   };
   for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
   env.PATH = [mockDir, gitDir, process.env.PATH].join(';');
   env.CODEX_HOME = resolve(root, 'mock-codex');
   const app = spawn(resolve('target/debug/terndock.exe'), [], { env, windowsHide: true });
-  app.stderr.on('data', bytes => console.error(bytes.toString().slice(0, 500)));
+  app.stderr.on('data', (bytes) => console.error(bytes.toString().slice(0, 500)));
   let browser, lastError;
   try {
     for (let n = 0; n < 180 && !browser; n++) {
@@ -102,14 +106,26 @@ async function launch(check) {
       await delay(170);
       try {
         browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1200 });
-      } catch (error) { lastError = error; }
+      } catch (error) {
+        lastError = error;
+      }
     }
     if (!browser) {
-      console.error('Startup state', { profile: existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
-        database: existsSync(resolve(root, 'workspace.sqlite')) });
-      console.error(execFileSync('powershell.exe', ['-NoProfile','-Command',
-        'Get-Process terndock,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,Responding,MainWindowTitle | Format-Table; exit 0'
-      ],{encoding:'utf8',windowsHide:true}));
+      console.error('Startup state', {
+        profile: existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
+        database: existsSync(resolve(root, 'workspace.sqlite')),
+      });
+      console.error(
+        execFileSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-Command',
+            'Get-Process terndock,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,Responding,MainWindowTitle | Format-Table; exit 0',
+          ],
+          { encoding: 'utf8', windowsHide: true },
+        ),
+      );
     }
     assert(browser, 'WebView was not available: ' + lastError);
     let page;
@@ -117,6 +133,9 @@ async function launch(check) {
       page = browser.contexts()[0]?.pages()[0];
       await delay(90);
     }
+    // The Windows CI virtual screen can force the compact, single-sidebar layout.
+    // Exercise both sidebars here. tests/ui.mjs separately covers compact widths.
+    await page.setViewportSize({ width: 1280, height: 820 });
     page.setDefaultTimeout(process.env.CI ? 15000 : 6000);
     page.on('pageerror', (e) => console.error(e.message));
     await page.waitForSelector('.launch, #prompt', { timeout: 20000 });

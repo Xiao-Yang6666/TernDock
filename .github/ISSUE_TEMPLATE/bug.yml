@@ -1,0 +1,31 @@
+name: 问题反馈
+description: 报告启动、交接、工作台或更新异常
+body:
+  - type: markdown
+    attributes:
+      value: 这是公开讨论。请先移除令牌、聊天内容、代码、环境变量、用户名和本机路径。
+  - type: input
+    id: environment
+    attributes:
+      label: TernDock 版本、系统、架构、安装格式
+      placeholder: 例如 0.2.0-beta.1，Windows 11 x64，安装版
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: 涉及的 CLI 和版本（如适用）
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最短复现步骤
+      description: 尽量使用空项目或示例文件复现。说明是否切换了工具或模型。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 期望结果与实际表现
+      description: 仅粘贴脱敏后的错误提示。
+    validations:
+      required: true

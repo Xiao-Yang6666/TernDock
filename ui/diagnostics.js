@@ -98,8 +98,10 @@ export async function showUsage(chat, invoke, dialog) {
       ' 条报告了输入量。未报告的项显示为 —。各工具对缓存的统计口径不同，不能直接推算费用。</p>' +
       '<form id="input-budget" class="row"><label for="budget-count">任务输入提醒</label>' +
       '<input type="number" min="1" step="1" max="999999999999" id="budget-count" placeholder="不提醒" value="' +
-      (limit || '') + '"><button class="btn">保存</button></form>' +
-      '<p id="budget-status" role="status">已报告 ' + number(reportedInput(rows)) +
+      (limit || '') +
+      '"><button class="btn">保存</button></form>' +
+      '<p id="budget-status" role="status">已报告 ' +
+      number(reportedInput(rows)) +
       ' 个输入 Token。达到设定值后，下次发送前提醒。清空并保存可关闭。</p>' +
       '<button class="link" id="project-usage">查看同目录全部任务用量</button><div id="project-totals"></div></section>',
   );
@@ -111,8 +113,12 @@ export async function showUsage(chat, invoke, dialog) {
     try {
       if (value) localStorage.setItem(budgetKey(chat), value);
       else localStorage.removeItem(budgetKey(chat));
-      status.textContent = value ? '已保存，累计输入达到 ' + number(Number(value)) + ' 时提醒。' : '已关闭任务输入提醒。';
-    } catch { status.textContent = '保存失败，本地存储不可用。'; }
+      status.textContent = value
+        ? '已保存，累计输入达到 ' + number(Number(value)) + ' 时提醒。'
+        : '已关闭任务输入提醒。';
+    } catch {
+      status.textContent = '保存失败，本地存储不可用。';
+    }
   };
   const project = document.querySelector('#project-usage');
   project.onclick = async () => {
@@ -120,7 +126,8 @@ export async function showUsage(chat, invoke, dialog) {
     project.textContent = '统计中…';
     try {
       const all = await invoke('task_usage', { id: chat.id, project: true });
-      project.nextElementSibling.innerHTML = '<h4>项目累计 · 含归档阶段</h4>' +
+      project.nextElementSibling.innerHTML =
+        '<h4>项目累计 · 含归档阶段</h4>' +
         (all.length ? head + all.map(row).join('') + '</div>' : '<p>暂无回复</p>');
       project.hidden = true;
     } catch (e) {

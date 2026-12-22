@@ -326,6 +326,15 @@ try {
                 { name: 'README.md', folder: false },
               ];
         if (cmd === 'history') return structuredClone(c);
+        if (cmd === 'fixture_long_history') {
+          c.messages = Array.from({ length: 2000 }, (_, i) => ({
+            role: i % 2 ? 'assistant' : 'user',
+            text: '历史记录 ' + i,
+            agent: c.agent,
+          }));
+          c.sessions[c.agent] = { id: 'long', seen: c.messages.length };
+          return;
+        }
         if (cmd === 'archive_save') {
           const items = archives.get(c.id) || [];
           items.unshift({
@@ -433,10 +442,12 @@ try {
   await click('[data-probe=claude]');
   await page.waitForSelector('[data-status-text=claude]:has-text("启动正常")');
   await shot('settings');
-  await page.route('https://api.github.com/**', route => route.fulfill({
-    json: { tag_name: 'v99.0.0', assets: [{name:'latest.json'}] },
-    headers: {'Access-Control-Allow-Origin':'*'},
-  }));
+  await page.route('https://api.github.com/**', (route) =>
+    route.fulfill({
+      json: { tag_name: 'v99.0.0', assets: [{ name: 'latest.json' }] },
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    }),
+  );
   await click('[data-pref=updates]');
   await click('[data-action=update-check]');
   await click('#update-result button');
@@ -927,7 +938,18 @@ try {
   await page.waitForSelector('#view .user:has-text("并行修改")');
   await page.click('#peer-prompt');
   await page.click('#view .stop');
-  await page.waitForSelector('#view .stop',{state:'hidden'});
+  await page.waitForSelector('#view .stop', { state: 'hidden' });
+  await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke('fixture_long_history', {
+      id: document.querySelector('#tabs .on').dataset.tabId,
+    }),
+  );
+  await click('#tabs .on [data-action=chat]');
+  await page.waitForSelector('#view #msg-1999', { state: 'attached' });
+  assert.equal(await page.locator('#view #messages article').count(), 80);
+  await click('#view .older');
+  assert.equal(await page.locator('#view #messages article').count(), 160);
+  assert.equal(await page.locator('#view #msg-1840').count(), 1);
   assert.deepEqual(errors, []);
   console.log('PASS home/chat, safe rendering, handoff, stop, board, rename, search and delete');
 } finally {
