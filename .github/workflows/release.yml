@@ -47,6 +47,7 @@ jobs:
         with:
           workspaces: .
       - run: npm ci
+      - run: .\scripts\ensure-webview.ps1
       - run: .\dev.ps1 test
   package:
     name: ${{ matrix.name }}

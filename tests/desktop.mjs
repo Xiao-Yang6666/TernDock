@@ -91,22 +91,23 @@ async function launch(check) {
     mockDir + ';' + process.env.SystemRoot + '\\System32;' + process.env.SystemRoot + ';' + gitDir;
   env.CODEX_HOME = resolve(root, 'mock-codex');
   const app = spawn(resolve('target/debug/terndock.exe'), [], { env, windowsHide: true });
-  let browser;
+  app.stderr.on('data', bytes => console.error(bytes.toString().slice(0, 500)));
+  let browser, lastError;
   try {
-    for (let n = 0; n < 90 && !browser; n++) {
+    for (let n = 0; n < 180 && !browser; n++) {
       if (app.exitCode !== null) throw Error('Desktop exited: ' + app.exitCode);
       await delay(170);
       try {
         browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1200 });
-      } catch {}
+      } catch (error) { lastError = error; }
     }
-    assert(browser, 'WebView was not available');
+    assert(browser, 'WebView was not available: ' + lastError);
     let page;
     for (let n = 0; n < 50 && !page; n++) {
       page = browser.contexts()[0]?.pages()[0];
       await delay(90);
     }
-    page.setDefaultTimeout(6000);
+    page.setDefaultTimeout(process.env.CI ? 15000 : 6000);
     page.on('pageerror', (e) => console.error(e.message));
     await page.waitForSelector('.launch, #prompt', { timeout: 20000 });
     try {

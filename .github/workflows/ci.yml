@@ -17,5 +17,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
       - run: npm ci
+      - run: .\scripts\ensure-webview.ps1
       - run: .\dev.ps1 test
